@@ -1,10 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
 import { StudentForm } from "@/components/forms/StudentForm";
 import { Navigation } from "@/components/ui/Navigation";
-import { submitStudentClearance } from "@/services/submissions";
-import { Level, ResearchType, StudentFormData } from "@/types";
+import { PageHeader, PortalFooter } from "@/components/ui/PortalLayout";
+import { Button } from "@/components/ui/button";
+import { createSubmissionSender } from "@/services/studentSubmission";
+import type { Level, StudentFormData } from "@/types";
 
 interface SubmissionFlowPageProps {
   level: Level;
@@ -12,127 +15,88 @@ interface SubmissionFlowPageProps {
   title: string;
 }
 
-export function SubmissionFlowPage({
-  level,
-  currentPage,
-  title,
-}: SubmissionFlowPageProps) {
+export function SubmissionFlowPage({ level, currentPage, title }: SubmissionFlowPageProps) {
   const isUndergraduate = level === "undergrad";
-  const fixedResearchType: ResearchType | undefined = isUndergraduate
-    ? ("Thesis" as ResearchType)
-    : undefined;
+  const [submit] = useState(createSubmissionSender);
+  const submitting = useRef(false);
+  const resultHeading = useRef<HTMLHeadingElement>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [formInstanceKey, setFormInstanceKey] = useState(0);
-  const [submissionResult, setSubmissionResult] = useState<{
-    success: boolean;
-    documentId?: string;
-    error?: string;
-  } | null>(null);
+  const [submissionStage, setSubmissionStage] = useState("");
+  const [documentId, setDocumentId] = useState("");
+  const [error, setError] = useState("");
+  const [copyStatus, setCopyStatus] = useState("");
 
-  const handleSubmit = async (formData: StudentFormData) => {
+  useEffect(() => {
+    if (documentId) resultHeading.current?.focus();
+  }, [documentId]);
+
+  async function handleSubmit(formData: StudentFormData) {
+    if (submitting.current) return;
+    submitting.current = true;
     setIsSubmitting(true);
+    setSubmissionStage("Preparing your request…");
+    setError("");
     try {
-      const documentId = await submitStudentClearance({
-        ...formData,
-        level,
-      });
-      setSubmissionResult({
-        success: true,
-        documentId,
-      });
-    } catch (error: unknown) {
-      setSubmissionResult({
-        success: false,
-        error: error instanceof Error ? error.message : "Submission failed",
-      });
+      setDocumentId(await submit({ ...formData, level }, setSubmissionStage));
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Submission failed. Please try again.");
     } finally {
+      submitting.current = false;
       setIsSubmitting(false);
     }
-  };
-
-  const resetForm = () => {
-    setSubmissionResult(null);
-    setFormInstanceKey((prev) => prev + 1);
-  };
-
-  if (submissionResult?.success) {
-    return (
-      <div className="min-h-screen bg-gray-50">
-        <Navigation currentPage={currentPage} showAdminLink={false} />
-        <main className="max-w-md mx-auto px-4 py-10">
-          <div className="w-full bg-white rounded-lg shadow-md p-8 text-center">
-            <h1 className="text-2xl font-bold text-gray-900 mb-4">
-              {title} Successful
-            </h1>
-            <p className="text-gray-600 mb-6">
-              Your clearance request has been submitted successfully.
-            </p>
-            <div className="bg-blue-50 border border-blue-200 rounded-md p-4 mb-6">
-              <p className="text-sm font-medium text-blue-800">Document ID:</p>
-              <p className="text-sm text-blue-600 font-mono">
-                {submissionResult.documentId}
-              </p>
-              <p className="text-xs text-blue-600 mt-2">
-                Please save this ID for tracking your submission.
-              </p>
-            </div>
-            <div className="space-y-3">
-              <a
-                href="/track"
-                className="w-full bg-primary hover:bg-primary/80 text-white font-medium py-3 px-4 rounded-md transition-colors inline-block"
-              >
-                Track This Submission
-              </a>
-              <button
-                onClick={resetForm}
-                className="w-full bg-primary hover:bg-primary/80 text-white font-medium py-3 px-4 rounded-md transition-colors"
-              >
-                Submit Another Request
-              </button>
-            </div>
-          </div>
-        </main>
-      </div>
-    );
-  }
-
-  if (submissionResult?.error) {
-    return (
-      <div className="min-h-screen bg-gray-50">
-        <Navigation currentPage={currentPage} showAdminLink={false} />
-        <main className="max-w-md mx-auto px-4 py-10">
-          <div className="w-full bg-white rounded-lg shadow-md p-8 text-center">
-            <h1 className="text-2xl font-bold text-foreground mb-4">
-              Submission Failed
-            </h1>
-            <p className="text-gray-600 mb-6">{submissionResult.error}</p>
-            <button
-              onClick={resetForm}
-              className="w-full bg-primary hover:bg-primary/80 text-white font-medium py-3 px-4 rounded-md transition-colors"
-            >
-              Try Again
-            </button>
-          </div>
-        </main>
-      </div>
-    );
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="flex min-h-dvh flex-col">
       <Navigation currentPage={currentPage} showAdminLink={false} />
-      <main>
-        <StudentForm
-          key={formInstanceKey}
-          onSubmit={handleSubmit}
-          isSubmitting={isSubmitting}
-          fixedLevel={level}
-          lockLevel
-          fixedResearchType={fixedResearchType}
-          hideResearchType={isUndergraduate}
-          hideAcademicInformation={isUndergraduate}
-        />
+      <main id="main-content" tabIndex={-1} className="portal-width portal-section max-w-5xl flex-1">
+        {documentId ? (
+          <section className="portal-surface max-w-xl space-y-5 p-5 sm:p-7">
+            <div className="page-heading">
+              <h1 ref={resultHeading} tabIndex={-1}>{title} received</h1>
+              <p>Save your submission ID to check your clearance status.</p>
+            </div>
+            <div className="rounded-md border border-cleared-border bg-cleared-surface p-4">
+              <p className="mb-2 text-sm font-semibold text-cleared-ink">Submission ID</p>
+              <p className="select-all break-all font-mono text-sm text-cleared-ink">{documentId}</p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button asChild><Link href={`/track#${documentId}`}>Track submission</Link></Button>
+              <Button variant="outline" type="button" onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(documentId);
+                  setCopyStatus("Submission ID copied.");
+                } catch {
+                  setCopyStatus("Select the submission ID above to copy it.");
+                }
+              }}>Copy ID</Button>
+              <Button variant="ghost" type="button" onClick={() => {
+                setDocumentId("");
+                setCopyStatus("");
+                requestAnimationFrame(() => document.getElementById("name")?.focus());
+              }}>Submit another request</Button>
+            </div>
+            {copyStatus && <p role="status" className="text-sm text-muted-foreground">{copyStatus}</p>}
+          </section>
+        ) : (
+          <div className="space-y-5">
+          <PageHeader title={title} description="Complete the required fields and attach the documents that apply to your clearance request." />
+          <a href="#required-documents" className="portal-link inline-flex min-h-9 items-center">View the document checklist</a>
+          <StudentForm
+            onSubmit={handleSubmit}
+            isSubmitting={isSubmitting}
+            submissionStage={submissionStage}
+            submissionError={error}
+            fixedLevel={level}
+            lockLevel
+            fixedResearchType={isUndergraduate ? "Thesis" : undefined}
+            hideResearchType={isUndergraduate}
+            hideAcademicInformation={isUndergraduate}
+          />
+          </div>
+        )}
       </main>
+      <PortalFooter />
     </div>
   );
 }

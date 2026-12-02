@@ -1,10 +1,9 @@
-import { NextResponse } from "next/server";
-
-import { jsonError, requireAdmin } from "@/lib/api/admin";
+import { requireAdmin } from "@/lib/api/admin";
+import { jsonError, privateJson } from "@/lib/api/http";
 import { mapSubmissionRow, SubmissionRow } from "@/lib/submissions/records";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
-const PAGE_SIZE = 1000;
+const PAGE_SIZE = 500;
 
 export async function GET() {
   try {
@@ -12,32 +11,31 @@ export async function GET() {
 
     const supabase = createSupabaseAdminClient();
     const rows: SubmissionRow[] = [];
-    let from = 0;
+    let cursor: SubmissionRow | undefined;
 
     while (true) {
-      const { data, error } = await supabase
-        .from("submissions")
-        .select("*")
-        .order("submitted_at", { ascending: false })
-        .range(from, from + PAGE_SIZE - 1);
+      const { data, error } = await supabase.rpc("list_clearance_submissions", cursor
+        ? { before_time: cursor.submitted_at, before_id: cursor.id }
+        : {});
 
       if (error) {
         throw new Error(error.message);
       }
 
-      rows.push(...((data ?? []) as SubmissionRow[]));
+      const page = (data ?? []) as SubmissionRow[];
+      rows.push(...page);
 
-      if (!data || data.length < PAGE_SIZE) {
+      if (page.length < PAGE_SIZE) {
         break;
       }
 
-      from += PAGE_SIZE;
+      cursor = page[page.length - 1];
     }
 
-    return NextResponse.json({
+    return privateJson({
       submissions: rows.map((row) => mapSubmissionRow(row)),
     });
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, "admin-list");
   }
 }

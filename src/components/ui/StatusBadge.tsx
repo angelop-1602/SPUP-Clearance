@@ -1,4 +1,4 @@
-import { cn } from "@/utils/cn";
+import { cn } from "@/lib/utils";
 
 interface StatusBadgeProps {
   status: "Submitted" | "Cleared";
@@ -9,9 +9,9 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
   const getStatusStyles = () => {
     switch (status) {
       case "Submitted":
-        return "bg-yellow-100 text-yellow-800 border-yellow-200";
+        return "bg-pending-surface text-pending-ink border-pending-border";
       case "Cleared":
-        return "bg-green-100 text-green-800 border-green-200";
+        return "bg-cleared-surface text-cleared-ink border-cleared-border";
       default:
         return "bg-gray-100 text-gray-800 border-gray-200";
     }
@@ -20,7 +20,7 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
   return (
     <span
       className={cn(
-        "inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border",
+        "inline-flex items-center whitespace-nowrap px-2.5 py-1 rounded-md text-xs font-semibold border",
         getStatusStyles(),
         className
       )}
@@ -28,4 +28,4 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
       {status}
     </span>
   );
-} 
+}

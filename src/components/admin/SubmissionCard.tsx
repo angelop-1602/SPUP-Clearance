@@ -1,16 +1,22 @@
 ﻿"use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import JSZip from "jszip";
+import type JSZip from "jszip";
+import { readZipEntry, validatePreviewArchive } from "@/lib/uploads/preview";
 import { toast } from "sonner";
 import Image from "next/image";
 import { Student } from "@/types";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog";
+import { useConfirmation } from "@/hooks/useConfirmation";
 import { StatusBadge } from "@/components/ui/StatusBadge";
+import { restoreSubmissionFocus } from "@/components/admin/restoreSubmissionFocus";
 import { getResearchTypeLabel, isNotApplicableResearchType } from "@/utils/researchType";
 import { downloadSubmissionAsZipFile } from "@/services/exportService";
 import type { BulkExportProgress } from "@/services/exportService";
 import {
-  getSubmissionDownloadUrl,
+  getSubmissionDownloadPath,
   markSubmissionAsExported,
   setUndergradAllClear,
   updateSubmissionStatus,
@@ -30,12 +36,12 @@ interface SubmissionCardProps {
 
 type PreviewType = "none" | "pdf" | "image" | "text" | "unsupported";
 
-const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg"]);
+const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "gif", "bmp", "webp"]);
 const TEXT_EXTENSIONS = new Set(["txt", "md", "csv", "json", "log", "xml", "yaml", "yml", "tsv"]);
-const zipCache = new Map<string, { zip: JSZip; entries: { path: string }[] }>();
+const MAX_ARCHIVE_PREVIEW_BYTES = 50 * 1024 * 1024;
 
 function hasStoredFile(submission: Student): boolean {
-  return Boolean(submission.zipFile || submission.zipPath);
+  return Boolean(submission.zipPath);
 }
 
 function getFileExtension(path: string): string {
@@ -73,7 +79,6 @@ function getMimeType(path: string, type: PreviewType): string {
     if (extension === "gif") return "image/gif";
     if (extension === "bmp") return "image/bmp";
     if (extension === "webp") return "image/webp";
-    if (extension === "svg") return "image/svg+xml";
     return "image/*";
   }
   if (type === "text") return "text/plain";
@@ -81,13 +86,15 @@ function getMimeType(path: string, type: PreviewType): string {
 }
 
 export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCardProps) {
+  const { confirm, dialogProps } = useConfirmation();
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [isUpdatingClearance, setIsUpdatingClearance] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<BulkExportProgress | null>(null);
 
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
-  const [zipEntries, setZipEntries] = useState<{ path: string }[]>([]);
+  const [loadedEntries, setLoadedEntries] = useState<{ path: string }[] | null>(null);
+  const zipEntries = loadedEntries ?? (submission.fileList ?? []).map((path) => ({ path }));
   const [zipObject, setZipObject] = useState<JSZip | null>(null);
   const [filesError, setFilesError] = useState<string | null>(null);
 
@@ -155,75 +162,42 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
     }
   };
 
-  const resolveZipDownloadUrl = useCallback(async (): Promise<string> => {
-    if (submission.zipFile?.trim()) {
-      return submission.zipFile;
-    }
-
-    return getSubmissionDownloadUrl(submission.id);
-  }, [submission.id, submission.zipFile]);
-
-  const fetchZipBlob = useCallback(async (downloadURL: string): Promise<Blob> => {
-    let directError: unknown = null;
-
-    try {
-      const directResponse = await fetch(downloadURL, { cache: "no-store" });
-      if (directResponse.ok) {
-        return directResponse.blob();
-      }
-      directError = new Error(`Direct fetch failed (${directResponse.status})`);
-    } catch (error) {
-      directError = error;
-    }
-
-    try {
-      const proxyResponse = await fetch("/api/download-submission", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: downloadURL }),
-      });
-
-      if (!proxyResponse.ok) {
-        const proxyErrorText = await proxyResponse.text();
-        throw new Error(
-          `Proxy fetch failed (${proxyResponse.status})${proxyErrorText ? `: ${proxyErrorText}` : ""}`
-        );
-      }
-
-      return proxyResponse.blob();
-    } catch (proxyError) {
-      const directMessage =
-        directError instanceof Error ? directError.message : "unknown direct fetch error";
-      const proxyMessage =
-        proxyError instanceof Error ? proxyError.message : "unknown proxy error";
-      throw new Error(`Unable to load ZIP file. ${directMessage}; ${proxyMessage}`);
-    }
-  }, []);
-
   const loadZipContents = useCallback(async (): Promise<JSZip | null> => {
-    const cached = zipCache.get(submission.id);
-    if (cached) {
-      setZipEntries(cached.entries);
-      setZipObject(cached.zip);
-      return cached.zip;
-    }
-
     setIsLoadingFiles(true);
     setFilesError(null);
 
     try {
-      const downloadURL = await resolveZipDownloadUrl();
-      const blob = await fetchZipBlob(downloadURL);
-      const loadedZip = await JSZip.loadAsync(blob);
+      const response = await fetch(getSubmissionDownloadPath(submission.id), { cache: "no-store" });
+      if (!response.ok || !response.body) throw new Error("The archive could not be loaded.");
+      const reader = response.body.getReader();
+      const chunks: Uint8Array<ArrayBuffer>[] = [];
+      let byteLength = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          byteLength += value.byteLength;
+          if (byteLength > MAX_ARCHIVE_PREVIEW_BYTES) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error("This archive is too large to preview. Download the ZIP to open it.");
+          }
+          chunks.push(new Uint8Array(value));
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+      validatePreviewArchive(bytes);
+      const { default: Zip } = await import("jszip");
+      const loadedZip = await Zip.loadAsync(bytes);
       const entries: { path: string }[] = [];
       loadedZip.forEach((relativePath, entry) => {
         if (!entry.dir) entries.push({ path: relativePath });
       });
 
       entries.sort((a, b) => a.path.localeCompare(b.path));
-      zipCache.set(submission.id, { zip: loadedZip, entries });
 
-      setZipEntries(entries);
+      setLoadedEntries(entries);
       setZipObject(loadedZip);
       return loadedZip;
     } catch (error: unknown) {
@@ -235,7 +209,7 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
     } finally {
       setIsLoadingFiles(false);
     }
-  }, [fetchZipBlob, resolveZipDownloadUrl, submission.id]);
+  }, [submission.id]);
 
   const handlePreviewFile = useCallback(async (path: string) => {
     setSelectedPreviewPath(path);
@@ -253,26 +227,26 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
       const file = activeZip.file(path);
       if (!file) throw new Error("File not found in ZIP archive.");
 
-      const fileBuffer = await file.async("arraybuffer");
-      const bytes = new Uint8Array(fileBuffer);
-
       let type = getPreviewType(path);
+      if (type === "unsupported") {
+        setPreviewTypeState(type);
+        return;
+      }
+      const bytes = await readZipEntry(file, type === "text" ? 256 * 1024 : 20 * 1024 * 1024);
       if (hasPdfSignature(bytes)) {
         type = "pdf";
+      } else if (type === "pdf") {
+        throw new Error("The file content is not a PDF.");
       }
       setPreviewTypeState(type);
 
-      if (type === "unsupported") {
-        return;
-      }
-
       if (type === "text") {
-        const text = new TextDecoder("utf-8").decode(fileBuffer);
+        const text = new TextDecoder("utf-8").decode(bytes);
         setPreviewText(text);
         return;
       }
 
-      const blob = new Blob([fileBuffer], { type: getMimeType(path, type) });
+      const blob = new Blob([bytes], { type: getMimeType(path, type) });
       setPreviewUrl(URL.createObjectURL(blob));
     } catch (error: unknown) {
       console.error("Failed to preview file", error);
@@ -305,7 +279,7 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
       const file = activeZip.file(relativePath);
       if (!file) return;
 
-      const blob = await file.async("blob");
+      const blob = new Blob([await readZipEntry(file, MAX_ARCHIVE_PREVIEW_BYTES)]);
       const sanitizedName = submission.name.replace(/[^a-zA-Z0-9\s]/g, "").replace(/\s+/g, "_");
       const baseName = relativePath.split("/").pop() || "file";
       const fileName = `${sanitizedName}_${submission.id}_${baseName}`;
@@ -332,17 +306,9 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
     setPreviewError(null);
     releasePreviewUrl();
 
-    const cached = zipCache.get(submission.id);
-    if (cached) {
-      setZipEntries(cached.entries);
-      setZipObject(cached.zip);
-      return;
-    }
-
-    const listedFiles = (submission.fileList ?? []).map((path) => ({ path }));
-    setZipEntries(listedFiles);
+    setLoadedEntries(null);
     setZipObject(null);
-  }, [releasePreviewUrl, submission.fileList, submission.id]);
+  }, [releasePreviewUrl, submission.zipPath, submission.id]);
 
   const handleDownloadZip = async () => {
     if (submission.isExported) {
@@ -374,9 +340,18 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
         },
       });
 
-      const shouldDelete = window.confirm(
-        `${submission.name}'s ZIP file was saved locally.\n\nChoose OK to delete the cloud copy now, or Cancel to keep the cloud copy. The submission will be marked downloaded either way.`
-      );
+      if (submission.status !== "Cleared") {
+        toast.success("ZIP saved for review. The cloud archive was kept.", { id: toastId });
+        return;
+      }
+
+      const shouldDelete = await confirm({
+        title: "Remove the cloud copy?",
+        description: `${submission.name}'s ZIP is saved locally. The submission will be marked downloaded either way.`,
+        confirmText: "Remove cloud copy",
+        cancelText: "Keep cloud copy",
+        variant: "destructive",
+      });
 
       setDownloadProgress({
         stage: "marking",
@@ -390,7 +365,7 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
       await markSubmissionAsExported(submission.id, shouldDelete);
       toast.success(
         shouldDelete
-          ? `Downloaded ${submission.name}'s submission and deleted its stored documents.`
+          ? `Downloaded ${submission.name}'s submission and requested cloud archive cleanup.`
           : `Downloaded ${submission.name}'s submission. Stored documents were kept.`,
         { id: toastId }
       );
@@ -428,12 +403,13 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
   ) => {
     setIsUpdatingClearance(true);
     try {
-      await updateUndergradParticipantClearance(submission.id, participantKey, nextState);
+      await updateUndergradParticipantClearance(submission.id, participantKey, nextState, submission.version);
       toast.success("Participant clearance updated.");
       onUpdate();
     } catch (error) {
       console.error("Failed to update participant clearance:", error);
-      toast.error("Failed to update participant clearance.");
+      toast.error(error instanceof Error ? error.message : "Could not update participant clearance.");
+      onUpdate();
     } finally {
       setIsUpdatingClearance(false);
     }
@@ -457,18 +433,23 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
   const downloadDetail = downloadProgress ? getExportProgressDetail(downloadProgress) : "";
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-2 sm:p-4">
-      <div className="bg-white rounded-lg shadow-xl max-w-7xl w-full max-h-screen overflow-y-auto">
-        <div className="flex flex-col items-center px-6 pt-6 border-b border-gray-200">
-          <div className="flex justify-between items-center w-full">
-            <div className="flex flex-col items-start">
-              <h2 className="text-xl font-semibold text-gray-900">Submission Details</h2>
-              <p className="text-sm text-gray-600">ID: {submission.id}</p>
+    <>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="block max-h-[94dvh] overflow-y-auto p-0 sm:max-w-6xl" showCloseButton={false}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          restoreSubmissionFocus(submission.id);
+        }}>
+        <div className="flex flex-col items-center border-b border-line bg-brand-wash px-4 pt-5 sm:px-6">
+          <div className="flex w-full items-start justify-between gap-3">
+            <div className="flex min-w-0 flex-col items-start">
+              <DialogTitle className="text-xl text-gray-900">Submission details</DialogTitle>
+              <DialogDescription className="mt-1 break-all text-xs">ID {submission.id}</DialogDescription>
             </div>
-            <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-2xl">X</button>
+            <DialogClose className="min-h-11 rounded-md px-3 text-sm font-medium text-brand-ink hover:bg-surface/70">Close</DialogClose>
           </div>
 
-          <div className="flex justify-between items-center mb-4 w-full gap-4">
+          <div className="flex flex-wrap justify-between items-center my-4 w-full gap-4">
             <div className="flex items-center space-x-3">
               <span className="text-sm font-medium text-gray-700">Status:</span>
               <StatusBadge status={submission.status} />
@@ -480,13 +461,14 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
                   <span className="text-sm text-gray-600">Already downloaded</span>
                 </div>
               ) : hasStoredFile(submission) ? (
-                <button
+                <Button
+                  type="button"
                   onClick={handleDownloadZip}
                   disabled={isDownloading}
                   className="bg-primary hover:bg-primary/80 text-white px-4 py-2 rounded-md text-sm font-medium transition-colors"
                 >
-                  {isDownloading ? "Saving..." : "Save ZIP"}
-                </button>
+                  {isDownloading ? "Saving?" : "Save ZIP"}
+                </Button>
               ) : (
                 <div className="flex items-center space-x-2 px-4 py-2 bg-gray-100 rounded-md">
                   <span className="text-sm text-gray-600">No ZIP file attached</span>
@@ -517,6 +499,7 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
               <div
                 className="mt-2 h-2 w-full overflow-hidden rounded-full bg-white"
                 role="progressbar"
+                aria-label="Archive export progress"
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={downloadPercent}
@@ -536,8 +519,8 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
           )}
         </div>
 
-        <div className="p-6 space-y-6">
-          <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        <div className="space-y-6 p-4 sm:p-6">
+          <div className="grid min-w-0 grid-cols-1 gap-5 [overflow-wrap:anywhere] md:grid-cols-3">
             <div className="space-y-4">
               <h3 className="text-lg font-medium text-gray-900 border-b border-gray-200 pb-2">Submission Metadata</h3>
               <div className="space-y-3 text-sm">
@@ -623,7 +606,7 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
                     type="button"
                     onClick={() => { void handleAllClear(); }}
                     disabled={isUpdatingClearance || undergradClearance.allCleared}
-                    className="px-3 py-1.5 rounded-md text-xs font-medium bg-green-600 text-white hover:bg-green-700 disabled:bg-gray-400 disabled:cursor-not-allowed"
+                    className="min-h-9 rounded-md px-3 py-1.5 text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 disabled:bg-gray-400 disabled:cursor-not-allowed"
                   >
                     {undergradClearance.allCleared ? "All Cleared" : "All Clear"}
                   </button>
@@ -642,7 +625,7 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
                         type="button"
                         onClick={() => { void handleToggleParticipantClearance(participant.key, !participant.isCleared); }}
                         disabled={isUpdatingClearance}
-                        className={`px-2.5 py-1 rounded-md text-xs font-medium ${participant.isCleared ? "bg-yellow-100 text-yellow-800 hover:bg-yellow-200" : "bg-green-100 text-green-800 hover:bg-green-200"} disabled:bg-gray-200 disabled:text-gray-500 disabled:cursor-not-allowed`}
+                        className={`min-h-9 rounded-md px-2.5 py-1 text-xs font-medium ${participant.isCleared ? "bg-pending-surface text-pending-ink hover:bg-pending-border" : "bg-cleared-surface text-cleared-ink hover:bg-cleared-border"} disabled:bg-gray-200 disabled:text-gray-500 disabled:cursor-not-allowed`}
                       >
                         {participant.isCleared ? "Mark Submitted" : "Mark Cleared"}
                       </button>
@@ -657,7 +640,9 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
           <div className="space-y-3">
             <h3 className="text-lg font-medium text-gray-900 border-b border-gray-200 pb-2">Submitted Files</h3>
             {submission.isExported ? (
-              <p className="text-sm text-gray-600">Files are not available in storage.</p>
+              <p className="text-sm text-gray-600">
+                {submission.zipPath ? "Archive retained in cloud storage after export." : "Archive removed from active storage."}
+              </p>
             ) : !hasStoredFile(submission) ? (
               <p className="text-sm text-gray-600">No submitted files are attached to this submission.</p>
             ) : (
@@ -680,7 +665,7 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
                       onClick={() => {
                         void loadZipContents();
                       }}
-                      className="px-3 py-2 rounded-md text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700"
+                      className="px-3 py-2 rounded-md text-sm font-medium text-white bg-primary hover:bg-primary/90"
                     >
                       Load Submitted Files
                     </button>
@@ -697,14 +682,14 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
                             <button
                               type="button"
                               onClick={() => openPreviewDialog(entry.path)}
-                              className="px-2 py-1 rounded-md text-xs font-medium text-white bg-indigo-600 hover:bg-indigo-700"
+                              className="min-h-9 rounded-md px-2 py-1 text-xs font-medium text-white bg-primary hover:bg-primary/90"
                             >
                               Preview
                             </button>
                             <button
                               type="button"
                               onClick={() => { void downloadEntry(entry.path); }}
-                              className="px-2 py-1 rounded-md text-xs font-medium text-white bg-blue-600 hover:bg-blue-700"
+                              className="min-h-9 rounded-md px-2 py-1 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700"
                             >
                               Download
                             </button>
@@ -718,7 +703,7 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
             )}
           </div>
 
-          <div className="flex justify-end gap-3 pt-4 border-t border-gray-200">
+          <div className="flex flex-wrap justify-end gap-2 border-t border-line pt-4">
             <button onClick={onClose} className="px-4 py-2 border border-gray-300 rounded-md text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors">
               Close
             </button>
@@ -737,20 +722,19 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
               <button
                 onClick={() => { void handleStatusUpdate("Submitted"); }}
                 disabled={isUpdatingStatus}
-                className={`px-4 py-2 rounded-md text-sm font-medium text-white transition-colors ${isUpdatingStatus ? "bg-gray-400 cursor-not-allowed" : "bg-yellow-600 hover:bg-yellow-700"}`}
+                className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${isUpdatingStatus ? "bg-muted text-muted-foreground cursor-not-allowed" : "bg-pending-surface text-pending-ink hover:bg-pending-border"}`}
               >
                 {isUpdatingStatus ? "Updating..." : "Mark as Submitted"}
               </button>
             )}
           </div>
 
-          {isPreviewDialogOpen && (
-            <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[65] p-2 sm:p-4">
-              <div className="bg-white rounded-lg shadow-xl w-full max-w-6xl h-[85vh] flex flex-col">
-                <div className="flex items-center justify-between px-4 py-3 border-b border-gray-200">
+          <Dialog open={isPreviewDialogOpen} onOpenChange={(open) => { if (!open) closePreviewDialog(); }}>
+            <DialogContent showCloseButton={false} className="flex h-[86dvh] flex-col gap-0 p-0 sm:max-w-5xl">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
                   <div>
-                    <h3 className="text-lg font-semibold text-gray-900">Document Preview</h3>
-                    <p className="text-xs text-gray-500">PDF, image, and text files are previewable.</p>
+                    <DialogTitle className="text-gray-900">Document preview</DialogTitle>
+                    <DialogDescription className="mt-1">Preview images, text, and supported PDFs.</DialogDescription>
                   </div>
                   <button
                     type="button"
@@ -762,7 +746,7 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
                 </div>
 
                 <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
-                  <div className="lg:w-80 border-b lg:border-b-0 lg:border-r border-gray-200 overflow-auto">
+                  <div className="max-h-32 lg:max-h-none lg:w-80 border-b lg:border-b-0 lg:border-r border-gray-200 overflow-auto">
                     <ul className="divide-y divide-gray-200">
                       {zipEntries.map((entry) => (
                         <li key={`preview-${entry.path}`}>
@@ -792,11 +776,11 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
                     </p>
 
                     {isLoadingPreview && (
-                      <p className="text-sm text-gray-600">Loading preview...</p>
+                      <p role="status" className="text-sm text-gray-600">Loading preview...</p>
                     )}
 
                     {previewError && (
-                      <p className="text-sm text-red-600">{previewError}</p>
+                      <p role="alert" className="text-sm text-error-ink">{previewError}</p>
                     )}
 
                     {!isLoadingPreview && !previewError && previewType === "none" && (
@@ -817,11 +801,12 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
                       !previewError &&
                       previewType === "pdf" &&
                       previewUrl && (
-                        <iframe
-                          title="PDF preview"
-                          src={previewUrl}
-                          className="w-full h-[62vh] border border-gray-200 rounded-md"
-                        />
+                        <>
+                          <iframe title="PDF preview" src={previewUrl} sandbox=""
+                            className="h-[56vh] w-full rounded-md border border-gray-200" />
+                          <button type="button" onClick={() => { void downloadEntry(selectedPreviewPath); }}
+                            className="mt-2 text-sm font-medium text-primary underline">Download PDF</button>
+                        </>
                       )}
 
                     {!isLoadingPreview &&
@@ -849,13 +834,13 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
                       )}
                   </div>
                 </div>
-              </div>
-            </div>
-          )}
-
+            </DialogContent>
+          </Dialog>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
+    {dialogProps && <ConfirmationDialog {...dialogProps} />}
+    </>
   );
 }
 

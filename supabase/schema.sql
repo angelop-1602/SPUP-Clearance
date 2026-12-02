@@ -1,3 +1,5 @@
+begin;
+
 create table if not exists public.admin_users (
   user_id uuid primary key references auth.users(id) on delete cascade,
   email text not null,
@@ -33,8 +35,11 @@ create table if not exists public.submissions (
   exported_at timestamptz,
   submitted_at timestamptz not null default now(),
   updated_at timestamptz,
-  export_link text
+  export_link text,
+  version integer not null default 0
 );
+
+alter table public.submissions add column if not exists version integer not null default 0;
 
 create index if not exists submissions_submitted_at_idx
   on public.submissions (submitted_at desc);
@@ -49,10 +54,11 @@ create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
 security invoker
-set search_path = public
+set search_path = ''
 as $$
 begin
   new.updated_at = now();
+  new.version = old.version + 1;
   return new;
 end;
 $$;
@@ -65,6 +71,12 @@ execute function public.set_updated_at();
 
 alter table public.admin_users enable row level security;
 alter table public.submissions enable row level security;
+
+revoke all on public.admin_users from anon, authenticated;
+revoke all on public.submissions from anon, authenticated;
+grant select on public.admin_users to authenticated, service_role;
+grant select on public.submissions to authenticated;
+grant select, insert, update, delete on public.submissions to service_role;
 
 drop policy if exists "Admins can read themselves" on public.admin_users;
 create policy "Admins can read themselves"
@@ -87,44 +99,11 @@ using (
 );
 
 drop policy if exists "Admins can update submissions" on public.submissions;
-create policy "Admins can update submissions"
-on public.submissions
-for update
-to authenticated
-using (
-  exists (
-    select 1
-    from public.admin_users
-    where admin_users.user_id = auth.uid()
-  )
-)
-with check (
-  exists (
-    select 1
-    from public.admin_users
-    where admin_users.user_id = auth.uid()
-  )
-);
-
 drop policy if exists "Admins can delete submissions" on public.submissions;
-create policy "Admins can delete submissions"
-on public.submissions
-for delete
-to authenticated
-using (
-  exists (
-    select 1
-    from public.admin_users
-    where admin_users.user_id = auth.uid()
-  )
-);
 
-insert into storage.buckets (id, name, public, file_size_limit)
-values ('submission-files', 'submission-files', false, null)
-on conflict (id) do update
-set
-  public = false,
-  file_size_limit = excluded.file_size_limit;
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('submission-files', 'submission-files', false, 52428800, array['application/zip'])
+on conflict (id) do nothing;
 
 do $$
 begin
@@ -139,3 +118,5 @@ begin
   end if;
 end;
 $$;
+
+commit;

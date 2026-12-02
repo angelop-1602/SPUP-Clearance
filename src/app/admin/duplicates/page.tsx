@@ -1,9 +1,11 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import dynamic from "next/dynamic";
+import { DialogLoading, PageHeader, MetricStrip, StatusMessage } from "@/components/ui/PortalLayout";
 import { LoginForm } from "@/components/admin/LoginForm";
 import { AdminLayout } from "@/components/admin/AdminLayout";
-import { SubmissionCard } from "@/components/admin/SubmissionCard";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog";
 import {
@@ -13,6 +15,8 @@ import {
 } from "@/services/submissions";
 import { AdminUser, Student } from "@/types";
 import { toast } from "sonner";
+
+const SubmissionCard = dynamic(() => import("@/components/admin/SubmissionCard").then((module) => module.SubmissionCard), { loading: DialogLoading });
 
 interface DuplicateGroup {
   key: string;
@@ -43,6 +47,9 @@ export default function DuplicateSubmissionsPage() {
   const [user, setUser] = useState<AdminUser | null>(null);
   const [isLoadingAuth, setIsLoadingAuth] = useState(true);
   const [submissions, setSubmissions] = useState<Student[]>([]);
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const refresh = useRef<() => void>(() => {});
+  const uid = user?.uid;
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedSubmission, setSelectedSubmission] = useState<Student | null>(
     null
@@ -59,23 +66,29 @@ export default function DuplicateSubmissionsPage() {
     const unsubscribe = onAuthStateChange((nextUser) => {
       setUser(nextUser);
       setIsLoadingAuth(false);
-    });
+    }, "admin", () => toast.error("Could not verify administrator access."));
 
     return () => unsubscribe();
   }, []);
 
   useEffect(() => {
-    if (!user) {
+    if (!uid) {
       setSubmissions([]);
       return;
     }
 
-    const unsubscribe = subscribeToSubmissions((nextSubmissions) => {
+    setLoadState("loading");
+    const subscription = subscribeToSubmissions((nextSubmissions) => {
       setSubmissions(nextSubmissions);
-    });
+      setSelectedSubmission((previous) => previous
+        ? nextSubmissions.find(({ id }) => id === previous.id) ?? null
+        : null);
+      setLoadState("ready");
+    }, () => setLoadState("error"));
 
-    return () => unsubscribe();
-  }, [user]);
+    refresh.current = subscription.refresh;
+    return subscription.dispose;
+  }, [uid]);
 
   const duplicateGroups = useMemo(() => {
     if (submissions.length === 0) return [];
@@ -83,10 +96,11 @@ export default function DuplicateSubmissionsPage() {
     const parent = submissions.map((_, index) => index);
 
     const find = (index: number): number => {
-      if (parent[index] !== index) {
-        parent[index] = find(parent[index]);
+      while (parent[index] !== index) {
+        parent[index] = parent[parent[index]];
+        index = parent[index];
       }
-      return parent[index];
+      return index;
     };
 
     const union = (a: number, b: number) => {
@@ -250,12 +264,8 @@ export default function DuplicateSubmissionsPage() {
     setSelectedSubmission(null);
   };
 
-  const handleLoginSuccess = (nextUser: AdminUser) => {
-    setUser(nextUser);
-  };
-
   const handleSubmissionUpdate = () => {
-    // The local listener handles updates.
+    refresh.current();
   };
 
   const handleDeleteClick = (submission: Student) => {
@@ -274,7 +284,6 @@ export default function DuplicateSubmissionsPage() {
       id: `delete-${targetSubmission.id}`,
     });
 
-    const previousSubmissions = submissions;
     setSubmissions((prev) =>
       prev.filter((item) => item.id !== targetSubmission.id)
     );
@@ -284,12 +293,13 @@ export default function DuplicateSubmissionsPage() {
     }
 
     try {
-      await deleteSubmission(targetSubmission.id);
+      await deleteSubmission(targetSubmission.id, targetSubmission.version);
+      refresh.current();
       toast.success("Submission deleted.", { id: `delete-${targetSubmission.id}` });
     } catch (error) {
       console.error("Delete error:", error);
-      setSubmissions(previousSubmissions);
-      toast.error("Failed to delete submission.", {
+      refresh.current();
+      toast.error(error instanceof Error ? error.message : "Could not delete submission.", {
         id: `delete-${targetSubmission.id}`,
       });
     } finally {
@@ -304,17 +314,12 @@ export default function DuplicateSubmissionsPage() {
 
   if (isLoadingAuth) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-4 text-gray-600">Loading...</p>
-        </div>
-      </div>
+      <main id="main-content" tabIndex={-1} className="portal-width portal-section"><StatusMessage>Checking administrator access?</StatusMessage></main>
     );
   }
 
   if (!user) {
-    return <LoginForm onLoginSuccess={handleLoginSuccess} />;
+    return <LoginForm area="duplicates" />;
   }
 
   return (
@@ -324,67 +329,32 @@ export default function DuplicateSubmissionsPage() {
       currentPage="admin-duplicates"
     >
       <div className="space-y-6">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold text-gray-900">
-              Duplicate Submissions
-            </h1>
-            <p className="text-gray-600 mt-1">
-              Review submissions with the same student ID or the same name.
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="bg-white rounded-lg shadow p-6">
-            <div className="text-2xl font-bold text-red-600">
-              {duplicateGroups.length}
-            </div>
-            <div className="text-sm text-gray-600">Duplicate Groups</div>
-          </div>
-          <div className="bg-white rounded-lg shadow p-6">
-            <div className="text-2xl font-bold text-orange-600">
-              {duplicateSubmissionCount}
-            </div>
-            <div className="text-sm text-gray-600">Duplicate Submissions</div>
-          </div>
-          <div className="bg-white rounded-lg shadow p-6">
-            <div className="text-2xl font-bold text-gray-900">
-              {submissions.length}
-            </div>
-            <div className="text-sm text-gray-600">Total Submissions</div>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-lg shadow p-4">
-          <label
-            htmlFor="duplicates-search"
-            className="block text-sm font-medium text-gray-700 mb-2"
-          >
-            Search duplicate groups
-          </label>
-          <input
-            id="duplicates-search"
-            type="text"
-            value={searchTerm}
+        <PageHeader title="Duplicate Submissions" description="Compare requests that share a student ID or name before removing a duplicate." />
+        <MetricStrip isLoading={loadState === "loading"} items={[
+          { label: 'Groups shown', value: duplicateGroups.length, pending: true },
+          { label: 'Records in groups shown', value: duplicateSubmissionCount },
+          { label: 'Total submissions', value: submissions.length },
+        ]} />
+        <div role="search" className="portal-surface p-4 sm:p-5">
+          <label htmlFor="duplicates-search" className="mb-2 block text-sm font-medium">Search duplicate groups</label>
+          <input id="duplicates-search" type="search" value={searchTerm}
             onChange={(event) => setSearchTerm(event.target.value)}
-            placeholder="Search by student ID, name, email, course, title, or submission ID"
-            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
+            placeholder="Name, student ID, email or title" className="field-control max-w-2xl" />
         </div>
-
+        {loadState === "loading" && <StatusMessage>Loading submissions?</StatusMessage>}
+        {loadState === "error" && <StatusMessage tone="error">
+          Could not refresh submissions. <button type="button" className="portal-link" onClick={handleSubmissionUpdate}>Try again</button>
+        </StatusMessage>}
         <div className="space-y-4">
           {duplicateGroups.length === 0 ? (
-            <div className="bg-white rounded-lg shadow p-8 text-center text-gray-500">
-              No duplicate submissions found.
-            </div>
+            loadState === "ready" && <StatusMessage>{searchTerm.trim() ? "No duplicate groups match your search." : "No duplicate submissions found."}</StatusMessage>
           ) : (
             duplicateGroups.map((group) => (
-              <div key={group.key} className="bg-white rounded-lg shadow">
-                <div className="px-6 py-4 border-b border-gray-200 flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+              <div key={group.key} className="portal-surface">
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-line p-4 [overflow-wrap:anywhere] sm:px-5">
                   <div>
-                    <h2 className="text-lg font-semibold text-gray-900">
-                      Duplicate Group
+                    <h2 className="font-semibold tracking-tight">
+                      Potential duplicates
                     </h2>
                     <p className="text-sm text-gray-600">
                       {group.submissions.length} submissions found
@@ -405,72 +375,77 @@ export default function DuplicateSubmissionsPage() {
                   </p>
                 </div>
 
-                <div className="overflow-x-auto">
-                  <table className="min-w-full divide-y divide-gray-200">
-                    <thead className="bg-gray-50">
+                <div>
+                  <table className="data-table table-fixed md:table-auto">
+                    <caption className="sr-only">Records in a potential duplicate group</caption>
+                    <thead>
                       <tr>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                        <th scope="col" className="hidden lg:table-cell">
                           Submission ID
                         </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                        <th scope="col" className="">
                           Name / Email
                         </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                        <th scope="col" className="hidden md:table-cell">
                           Course / Level
                         </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                        <th scope="col" className="hidden sm:table-cell">
                           Status
                         </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                        <th scope="col" className="hidden xl:table-cell">
                           Submitted
                         </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
+                        <th scope="col" className="w-[5.75rem] md:w-auto">
                           Actions
                         </th>
                       </tr>
                     </thead>
-                    <tbody className="bg-white divide-y divide-gray-200">
+                    <tbody>
                       {group.submissions.map((submission) => (
                         <tr key={submission.id} className="hover:bg-gray-50">
-                          <td className="px-4 py-3 text-sm font-mono text-gray-700">
+                          <td className="hidden max-w-60 [overflow-wrap:anywhere] font-mono text-xs text-muted-foreground lg:table-cell">
                             {submission.id}
                           </td>
-                          <td className="px-4 py-3 text-sm text-gray-700">
+                          <td className="[overflow-wrap:anywhere]">
                             <p className="font-medium text-gray-900">
                               {submission.name}
                             </p>
-                            <p className="text-gray-500">{submission.email}</p>
+                            <p className="text-xs text-muted-foreground">{submission.email}</p>
+                            <p className="mt-1 text-xs text-muted-foreground md:hidden">{submission.level === "undergrad" ? "Undergraduate" : "Graduate"}</p>
+                            <p className="mt-1 text-xs text-muted-foreground xl:hidden">{formatDate(submission.submittedAt)}</p>
+                            <div className="mt-2 sm:hidden"><StatusBadge status={submission.status} /></div>
                           </td>
-                          <td className="px-4 py-3 text-sm text-gray-700">
+                          <td className="hidden [overflow-wrap:anywhere] md:table-cell">
                             <p>{submission.course}</p>
                             <p className="text-gray-500 capitalize">
                               {submission.level}
                             </p>
                           </td>
-                          <td className="px-4 py-3">
+                          <td className="hidden sm:table-cell">
                             <StatusBadge status={submission.status} />
                           </td>
-                          <td className="px-4 py-3 text-sm text-gray-700">
+                          <td className="hidden whitespace-nowrap text-muted-foreground xl:table-cell">
                             {formatDate(submission.submittedAt)}
                           </td>
                           <td className="px-4 py-3">
-                            <div className="flex items-center gap-2">
-                              <button
+                            <div className="grid items-center gap-1 lg:flex">
+                              <Button type="button" variant="outline" size="sm"
                                 onClick={() => setSelectedSubmission(submission)}
+                                data-submission-action={submission.id}
                                 disabled={deletingSubmissionIds.has(submission.id)}
-                                className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-md text-xs font-medium transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed"
+                                className="min-h-8 px-2 text-xs"
                               >
-                                View Details
-                              </button>
-                              <button
+                                View
+                              </Button>
+                              <Button type="button" variant="ghost" size="sm"
                                 onClick={() => handleDeleteClick(submission)}
                                 disabled={deletingSubmissionIds.has(submission.id)}
-                                className="bg-red-600 hover:bg-red-700 text-white px-3 py-1.5 rounded-md text-xs font-medium transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed"
+                                className="min-h-8 px-2 text-xs text-error-ink hover:bg-error-surface hover:text-error-ink"
                               >
                                 {deletingSubmissionIds.has(submission.id)
                                   ? "Deleting..."
                                   : "Delete"}
-                              </button>
+                              </Button>
                             </div>
                           </td>
                         </tr>

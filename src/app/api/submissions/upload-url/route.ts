@@ -1,42 +1,32 @@
-import { NextRequest, NextResponse } from "next/server";
-
+import { jsonError, privateJson, readJsonObject, requireSameOrigin } from "@/lib/api/http";
+import { limitPublicRequest } from "@/lib/api/rate-limit";
+import { readSubmissionIntent } from "@/lib/submissions/intent";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { SUBMISSION_FILES_BUCKET } from "@/lib/supabase/constants";
-import { ensureSubmissionBucket } from "@/lib/uploads/server";
+import { issueSubmissionReceipt } from "@/lib/uploads/server";
 import { buildSubmissionZipPath } from "@/lib/uploads/storage-paths";
 import { generateDocumentId } from "@/utils/documentId";
 
-export async function POST(request: NextRequest) {
+export async function POST(request: Request) {
   try {
-    const body = (await request.json().catch(() => null)) as
-      | { name?: unknown }
-      | null;
-    const name = typeof body?.name === "string" ? body.name.trim() : "student";
+    requireSameOrigin(request);
+    const body = await readJsonObject(request);
+    const intent = readSubmissionIntent(body.payload, body.fileList);
+    await limitPublicRequest(request, "upload", 15, 300);
+
     const documentId = generateDocumentId();
-    const zipPath = buildSubmissionZipPath(documentId, name);
+    const zipPath = intent.file_list.length > 0 ? buildSubmissionZipPath(documentId, intent.name) : null;
+    const receipt = issueSubmissionReceipt({ documentId, zipPath, intent });
 
-    await ensureSubmissionBucket();
+    if (!zipPath) return privateJson({ documentId, receipt, zipPath, token: null });
 
-    const supabase = createSupabaseAdminClient();
-    const { data, error } = await supabase.storage
+    const { data, error } = await createSupabaseAdminClient().storage
       .from(SUBMISSION_FILES_BUCKET)
       .createSignedUploadUrl(zipPath, { upsert: false });
 
-    if (error) {
-      throw new Error(error.message);
-    }
-
-    return NextResponse.json({
-      documentId,
-      zipPath,
-      signedUrl: data.signedUrl,
-      token: data.token,
-    });
+    if (error) throw new Error("Could not issue archive upload URL");
+    return privateJson({ documentId, receipt, zipPath, token: data.token });
   } catch (error) {
-    console.error("Submission signed upload URL error:", error);
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Failed to prepare file upload" },
-      { status: 500 }
-    );
+    return jsonError(error, "submission-prepare");
   }
 }

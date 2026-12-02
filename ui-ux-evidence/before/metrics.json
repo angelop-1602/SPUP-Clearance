@@ -1,0 +1,199 @@
+{
+  "phase": "before",
+  "metrics": [
+    {
+      "name": "01-home",
+      "width": 390,
+      "overflow": 0
+    },
+    {
+      "name": "01-home",
+      "width": 1440,
+      "overflow": 0
+    },
+    {
+      "name": "01-home",
+      "axe": []
+    },
+    {
+      "name": "02-undergraduate",
+      "width": 390,
+      "overflow": 0
+    },
+    {
+      "name": "02-undergraduate",
+      "width": 1440,
+      "overflow": 0
+    },
+    {
+      "name": "02-undergraduate",
+      "axe": []
+    },
+    {
+      "name": "03-graduate",
+      "width": 390,
+      "overflow": 0
+    },
+    {
+      "name": "03-graduate",
+      "width": 1440,
+      "overflow": 0
+    },
+    {
+      "name": "03-graduate",
+      "axe": []
+    },
+    {
+      "name": "04-tracking",
+      "width": 390,
+      "overflow": 0
+    },
+    {
+      "name": "04-tracking",
+      "width": 1440,
+      "overflow": 0
+    },
+    {
+      "name": "04-tracking",
+      "axe": []
+    },
+    {
+      "name": "05-sign-in",
+      "width": 390,
+      "overflow": 0
+    },
+    {
+      "name": "05-sign-in",
+      "width": 1440,
+      "overflow": 0
+    },
+    {
+      "name": "05-sign-in",
+      "axe": []
+    },
+    {
+      "name": "06-tracking-result",
+      "width": 390,
+      "overflow": 0
+    },
+    {
+      "name": "06-tracking-result",
+      "width": 1440,
+      "overflow": 0
+    },
+    {
+      "name": "06-tracking-result",
+      "axe": []
+    },
+    {
+      "name": "07-dashboard",
+      "width": 390,
+      "overflow": 0
+    },
+    {
+      "name": "07-dashboard",
+      "width": 1440,
+      "overflow": 0
+    },
+    {
+      "name": "07-dashboard",
+      "axe": [
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "nodes": [
+            [
+              ".text-yellow-600"
+            ],
+            [
+              ".justify-center.gap-2.bg-green-600"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "08-submission-detail",
+      "width": 390,
+      "overflow": 0
+    },
+    {
+      "name": "08-submission-detail",
+      "width": 1440,
+      "overflow": 0
+    },
+    {
+      "name": "08-submission-detail",
+      "axe": [
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "nodes": [
+            [
+              ".text-yellow-600"
+            ],
+            [
+              ".justify-center.gap-2.bg-green-600"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "09-edit-submission",
+      "width": 390,
+      "overflow": 0
+    },
+    {
+      "name": "09-edit-submission",
+      "width": 1440,
+      "overflow": 0
+    },
+    {
+      "name": "09-edit-submission",
+      "axe": [
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "nodes": [
+            [
+              ".text-yellow-600"
+            ],
+            [
+              ".justify-center.bg-green-600.hover\\:bg-green-700"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "10-duplicates",
+      "width": 390,
+      "overflow": 0
+    },
+    {
+      "name": "10-duplicates",
+      "width": 1440,
+      "overflow": 0
+    },
+    {
+      "name": "10-duplicates",
+      "axe": []
+    },
+    {
+      "name": "11-coordinator",
+      "width": 390,
+      "overflow": 0
+    },
+    {
+      "name": "11-coordinator",
+      "width": 1440,
+      "overflow": 0
+    },
+    {
+      "name": "11-coordinator",
+      "axe": []
+    }
+  ],
+  "issues": []
+}

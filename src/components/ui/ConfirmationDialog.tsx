@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
+import { buttonVariants } from '@/components/ui/button';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -12,7 +13,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 
-interface ConfirmationDialogProps {
+export interface ConfirmationDialogProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   title: string;
@@ -20,6 +21,7 @@ interface ConfirmationDialogProps {
   confirmText?: string;
   cancelText?: string;
   onConfirm: () => void;
+  onCloseAutoFocus?: (event: Event) => void;
   variant?: 'default' | 'destructive';
   countdown?: number; // Countdown in seconds before confirm button is enabled
 }
@@ -32,6 +34,7 @@ export function ConfirmationDialog({
   confirmText = 'Confirm',
   cancelText = 'Cancel',
   onConfirm,
+  onCloseAutoFocus,
   variant = 'default',
   countdown = 0
 }: ConfirmationDialogProps) {
@@ -59,7 +62,6 @@ export function ConfirmationDialog({
   }, [isCountdownActive, timeLeft]);
 
   const handleConfirm = () => {
-    // Match DownloadConfirmationDialog pattern: call onConfirm first, then close dialog
     onConfirm();
     onOpenChange(false);
   };
@@ -68,7 +70,7 @@ export function ConfirmationDialog({
 
   return (
     <AlertDialog open={isOpen} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
+      <AlertDialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription className="whitespace-pre-line">
@@ -80,9 +82,7 @@ export function ConfirmationDialog({
           <AlertDialogAction 
             onClick={handleConfirm}
             disabled={isConfirmDisabled}
-            className={`${variant === 'destructive' ? 'bg-red-600 hover:bg-red-700' : ''} ${
-              isConfirmDisabled ? 'opacity-50 cursor-not-allowed' : ''
-            }`}
+            className={variant === 'destructive' ? buttonVariants({ variant: 'destructive' }) : undefined}
           >
             {isConfirmDisabled ? `${confirmText} (${timeLeft}s)` : confirmText}
           </AlertDialogAction>

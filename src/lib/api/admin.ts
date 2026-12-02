@@ -1,53 +1,34 @@
 import "server-only";
 
-import { NextResponse } from "next/server";
-
+import { ApiError, requireSameOrigin } from "@/lib/api/http";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
-export class ApiError extends Error {
-  status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-
-export function jsonError(error: unknown) {
-  if (error instanceof ApiError) {
-    return NextResponse.json({ error: error.message }, { status: error.status });
-  }
-
-  console.error(error);
-  return NextResponse.json({ error: "Unexpected server error" }, { status: 500 });
-}
-
-export async function requireAdmin() {
+async function requireStaff(allowCoordinator: boolean) {
   const supabase = await createSupabaseServerClient();
-  const adminClient = createSupabaseAdminClient();
-
   const { data, error } = await supabase.auth.getUser();
-  if (error || !data.user) {
-    throw new ApiError(401, "Authentication required");
+  if (error || !data.user) throw new ApiError(401, "Authentication required");
+
+  const id = data.user.id;
+  const adminClient = createSupabaseAdminClient();
+  const admin = await adminClient.from("admin_users").select("email").eq("user_id", id).maybeSingle();
+  if (admin.error) throw new Error("Administrator role lookup failed");
+  if (admin.data) return { uid: id, email: data.user.email ?? admin.data.email };
+
+  if (allowCoordinator) {
+    const coordinator = await adminClient.from("coordinator_users").select("email").eq("user_id", id).maybeSingle();
+    if (coordinator.error) throw new Error("Coordinator role lookup failed");
+    if (coordinator.data) return { uid: id, email: data.user.email ?? coordinator.data.email };
   }
 
-  const { data: adminUser, error: adminError } = await adminClient
-    .from("admin_users")
-    .select("user_id,email")
-    .eq("user_id", data.user.id)
-    .maybeSingle();
+  throw new ApiError(403, "This account is not authorized for this staff area");
+}
 
-  if (adminError) {
-    throw new ApiError(500, adminError.message);
-  }
+export async function requireAdmin(request?: Request) {
+  if (request) requireSameOrigin(request);
+  return requireStaff(false);
+}
 
-  if (!adminUser) {
-    throw new ApiError(403, "This account is not authorized for admin access");
-  }
-
-  return {
-    uid: data.user.id,
-    email: data.user.email ?? adminUser.email,
-  };
+export async function requireCoordinator() {
+  return requireStaff(true);
 }

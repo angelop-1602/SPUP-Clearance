@@ -1,16 +1,10 @@
-import { NextResponse } from "next/server";
-
-import { ApiError, jsonError, requireAdmin } from "@/lib/api/admin";
+import { requireAdmin } from "@/lib/api/admin";
+import { jsonError, privateJson } from "@/lib/api/http";
 
 export async function GET() {
   try {
-    const user = await requireAdmin();
-    return NextResponse.json({ user });
+    return privateJson({ user: await requireAdmin() });
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401) {
-      return NextResponse.json({ user: null });
-    }
-
-    return jsonError(error);
+    return jsonError(error, "admin-session");
   }
 }

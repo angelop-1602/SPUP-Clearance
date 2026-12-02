@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Student, ResearchType } from '@/types';
 import {
   Dialog,
@@ -9,6 +9,9 @@ import {
   DialogTitle,
   DialogDescription,
 } from '@/components/ui/dialog';
+import { StatusMessage } from '@/components/ui/PortalLayout';
+import { ConfirmationDialog } from '@/components/ui/ConfirmationDialog';
+import { useConfirmation } from '@/hooks/useConfirmation';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -16,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { updateSubmissionDetails } from '@/services/submissions';
 import { isNotApplicableResearchType, normalizeResearchType } from '@/utils/researchType';
 import { toast } from 'sonner';
+import { restoreSubmissionFocus } from '@/components/admin/restoreSubmissionFocus';
 
 interface EditSubmissionDialogProps {
   isOpen: boolean;
@@ -32,10 +36,14 @@ export function EditSubmissionDialog({
 }: EditSubmissionDialogProps) {
   const [formData, setFormData] = useState<Partial<Student>>({});
   const [isLoading, setIsLoading] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const initialFormData = useRef('');
+  const { confirm, dialogProps } = useConfirmation();
+  const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     if (submission) {
-      setFormData({
+      const fields = {
         name: submission.name,
         email: submission.email,
         studentId: submission.studentId,
@@ -47,51 +55,47 @@ export function EditSubmissionDialog({
         researchType: normalizeResearchType(submission.researchType),
         level: submission.level,
         groupMembers: submission.groupMembers || []
-      });
+      };
+      setFormData(fields);
+      initialFormData.current = JSON.stringify(fields);
+      setSaveError('');
     }
   }, [submission]);
 
-  // Clear research-related fields when switching to Not Applicable (like student form).
-  useEffect(() => {
-    if (isNotApplicableResearchType(formData.researchType)) {
-      setFormData(prev => ({
-        ...prev,
-        adviser: '',
-        researchTitle: '',
-        groupMembers: [{ name: "", studentID: "" }]
-      }));
-    }
-  }, [formData.researchType]);
-
   const handleSave = async () => {
-    if (!submission) return;
+    if (!submission || isLoading) return;
 
     setIsLoading(true);
+    setSaveError('');
     try {
-      await updateSubmissionDetails(submission.id, formData);
-      toast.success('Submission updated successfully');
-      
-      // Return updated submission data for optimistic local state update
-      const updatedSubmission: Student = {
-        ...submission,
-        ...formData,
-      } as Student;
-      
-      // Call onUpdate with updated submission for optimistic local state update
-      onUpdate(updatedSubmission);
-      
-      // Close dialog first, then cleanup will happen in parent's onOpenChange
+      const changes = Object.fromEntries(Object.entries(formData).filter(([field, value]) => {
+        const current = submission[field as keyof Student];
+        return JSON.stringify(current) !== JSON.stringify(value);
+      }));
+      if (Object.keys(changes).length > 0) {
+        const updated = await updateSubmissionDetails(submission.id, { ...changes, version: submission.version });
+        onUpdate(updated);
+        toast.success('Submission updated successfully');
+      }
       onOpenChange(false);
     } catch (error) {
       console.error('Error updating submission:', error);
-      toast.error('Failed to update submission');
+      setSaveError(error instanceof Error ? error.message : 'Could not update submission. Try again.');
     } finally {
       setIsLoading(false);
     }
   };
 
   const handleInputChange = (field: string, value: string | ResearchType) => {
-    setFormData(prev => ({ ...prev, [field]: value }));
+    setFormData(prev => ({
+      ...prev,
+      [field]: value,
+      ...(field === 'researchType' && isNotApplicableResearchType(value) && {
+        adviser: '',
+        researchTitle: '',
+        groupMembers: [],
+      }),
+    }));
   };
 
   const addGroupMember = () => {
@@ -117,23 +121,52 @@ export function EditSubmissionDialog({
     }));
   };
 
+  async function requestClose() {
+    if (isLoading || dialogProps) return;
+    if (JSON.stringify(formData) === initialFormData.current || await confirm({
+      title: 'Discard your edits?',
+      description: 'Your changes to this submission will be lost.',
+      confirmText: 'Discard changes',
+      cancelText: 'Keep editing',
+      variant: 'destructive',
+    })) onOpenChange(false);
+  }
+
   if (!submission) return null;
 
   return (
-    <Dialog open={isOpen} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+    <>
+    <Dialog open={isOpen} onOpenChange={(open) => { if (!open) void requestClose(); }}>
+      <DialogContent
+        className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          heading.current?.focus();
+        }}
+        onKeyDownCapture={(event) => {
+          if (event.key === 'Escape' && event.currentTarget.contains(event.target as Node)) {
+            event.preventDefault();
+            void requestClose();
+          }
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          restoreSubmissionFocus(submission.id);
+        }}
+      >
         <DialogHeader>
-          <DialogTitle>Edit Submission</DialogTitle>
+          <DialogTitle ref={heading} tabIndex={-1}>Edit Submission</DialogTitle>
           <DialogDescription>
             Make changes to the submission details below.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-6 py-4">
+        <form noValidate aria-busy={isLoading} onSubmit={(event) => { event.preventDefault(); void handleSave(); }}>
+        <fieldset disabled={isLoading} className="grid min-w-0 gap-5 pb-4">
           {/* Academic Information */}
           <div className="border-b border-gray-200 pb-4">
-            <h3 className="text-lg font-semibold text-gray-900 mb-4">Academic Information</h3>
-            <div className="grid grid-cols-2 gap-4">
+            <h3 className="text-base font-semibold tracking-tight text-foreground mb-4">Academic Information</h3>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="level">Academic Level *</Label>
                 <Select value={formData.level || ''} onValueChange={(value) => handleInputChange('level', value)}>
@@ -155,7 +188,7 @@ export function EditSubmissionDialog({
                   aria-label="Research Type"
                   value={formData.researchType || ''}
                   onChange={(e) => handleInputChange('researchType', e.target.value as ResearchType)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
+                  className="field-control"
                 >
                   <option value="Capstone">Capstone</option>
                   <option value="Thesis">Thesis</option>
@@ -168,9 +201,9 @@ export function EditSubmissionDialog({
 
           {/* Basic Information */}
           <div className="space-y-4">
-            <h3 className="text-lg font-semibold text-gray-900">Basic Information</h3>
+            <h3 className="text-base font-semibold tracking-tight text-foreground">Basic Information</h3>
             
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="name">
                   {formData.level === 'undergrad' ? 'Leader Name *' : 'Full Name *'}
@@ -194,7 +227,7 @@ export function EditSubmissionDialog({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="studentId">Student ID *</Label>
                 <Input
@@ -218,7 +251,7 @@ export function EditSubmissionDialog({
             {/* Conditional fields for Thesis/Dissertation/Capstone */}
             {!isNotApplicableResearchType(formData.researchType) && (
               <>
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-2">
                     <Label htmlFor="researchTitle">Research Title *</Label>
                     <Input
@@ -242,7 +275,7 @@ export function EditSubmissionDialog({
             )}
 
             {/* Graduation Date */}
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="graduationMonth">Graduation Month *</Label>
                 <select
@@ -251,7 +284,7 @@ export function EditSubmissionDialog({
                   aria-label="Graduation Month"
                   value={formData.graduationMonth || ''}
                   onChange={(e) => handleInputChange('graduationMonth', e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
+                  className="field-control"
                 >
                   <option value="">Select Month</option>
                   <option value="January">January</option>
@@ -276,7 +309,7 @@ export function EditSubmissionDialog({
                   aria-label="Graduation Year"
                   value={formData.graduationYear || ''}
                   onChange={(e) => handleInputChange('graduationYear', e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
+                  className="field-control"
                 >
                   <option value="">Select Year</option>
                   {Array.from({ length: 16 }, (_, i) => {
@@ -297,25 +330,27 @@ export function EditSubmissionDialog({
           {formData.level === 'undergrad' && !isNotApplicableResearchType(formData.researchType) && (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-lg font-semibold text-gray-900">Group Members</h3>
+                <h3 className="text-base font-semibold tracking-tight text-foreground">Group Members</h3>
                 <Button type="button" variant="outline" size="sm" onClick={addGroupMember}>
                   + Add Member
                 </Button>
               </div>
               {formData.groupMembers?.map((member, index) => (
                 <div key={index} className="p-4 border border-gray-200 rounded-md space-y-4">
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="space-y-2">
-                      <Label>Member {index + 1} Name</Label>
+                      <Label htmlFor={`edit-member-name-${index}`}>Member {index + 1} Name</Label>
                       <Input
+                        id={`edit-member-name-${index}`}
                         placeholder="Enter member name"
                         value={member.name}
                         onChange={(e) => updateGroupMember(index, 'name', e.target.value)}
                       />
                     </div>
                     <div className="space-y-2">
-                      <Label>Student ID (optional)</Label>
+                      <Label htmlFor={`edit-member-id-${index}`}>Student ID (optional)</Label>
                       <Input
+                        id={`edit-member-id-${index}`}
                         placeholder="Enter student ID"
                         value={member.studentID}
                         onChange={(e) => updateGroupMember(index, 'studentID', e.target.value)}
@@ -338,17 +373,21 @@ export function EditSubmissionDialog({
               ))}
             </div>
           )}
-        </div>
+        </fieldset>
 
-        <div className="flex justify-end space-x-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+        {saveError && <StatusMessage tone="error" className="mb-3">{saveError}</StatusMessage>}
+        <div className="flex flex-wrap justify-end gap-2 border-t border-line pt-4">
+          <Button type="button" variant="outline" disabled={isLoading} onClick={() => void requestClose()}>
             Cancel
           </Button>
-          <Button onClick={handleSave} disabled={isLoading}>
+          <Button type="submit" disabled={isLoading}>
             {isLoading ? 'Saving...' : 'Save Changes'}
           </Button>
         </div>
+        </form>
       </DialogContent>
     </Dialog>
+    {dialogProps && <ConfirmationDialog {...dialogProps} />}
+    </>
   );
 }

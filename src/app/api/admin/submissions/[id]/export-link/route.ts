@@ -1,59 +1,35 @@
-import { NextRequest, NextResponse } from "next/server";
-
-import { ApiError, jsonError, requireAdmin } from "@/lib/api/admin";
-import { mapSubmissionRow, SubmissionRow } from "@/lib/submissions/records";
+import { requireAdmin } from "@/lib/api/admin";
+import { ApiError, jsonError, privateJson, readJsonObject } from "@/lib/api/http";
+import { mapSubmissionRow, type SubmissionRow } from "@/lib/submissions/records";
+import { readExportLink } from "@/lib/submissions/validation";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
-interface RouteContext {
-  params: Promise<{ id: string }>;
+type RouteContext = { params: Promise<{ id: string }> };
+
+async function updateLink(id: string, link: string | null) {
+  const { data, error } = await createSupabaseAdminClient().from("submissions")
+    .update({ export_link: link }).eq("id", id).select("*").maybeSingle();
+  if (error) throw new Error("Export link update failed");
+  if (!data) throw new ApiError(404, "Submission not found");
+  return privateJson({ submission: mapSubmissionRow(data as SubmissionRow) });
 }
 
-export async function PUT(request: NextRequest, { params }: RouteContext) {
+export async function PUT(request: Request, { params }: RouteContext) {
   try {
-    await requireAdmin();
-
+    await requireAdmin(request);
     const { id } = await params;
-    const { exportLink } = (await request.json()) as { exportLink?: string };
-
-    if (!exportLink || !/^https?:\/\//i.test(exportLink)) {
-      throw new ApiError(400, "A valid export link is required");
-    }
-
-    const supabase = createSupabaseAdminClient();
-    const { data, error } = await supabase
-      .from("submissions")
-      .update({ export_link: exportLink })
-      .eq("id", id)
-      .select("*")
-      .maybeSingle();
-
-    if (error) throw new Error(error.message);
-    if (!data) throw new ApiError(404, "Submission not found");
-
-    return NextResponse.json({ submission: mapSubmissionRow(data as SubmissionRow) });
+    const { exportLink } = await readJsonObject(request);
+    return await updateLink(id, readExportLink(exportLink));
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, "admin-export-link");
   }
 }
 
-export async function DELETE(_request: NextRequest, { params }: RouteContext) {
+export async function DELETE(request: Request, { params }: RouteContext) {
   try {
-    await requireAdmin();
-
-    const { id } = await params;
-    const supabase = createSupabaseAdminClient();
-    const { data, error } = await supabase
-      .from("submissions")
-      .update({ export_link: null })
-      .eq("id", id)
-      .select("*")
-      .maybeSingle();
-
-    if (error) throw new Error(error.message);
-    if (!data) throw new ApiError(404, "Submission not found");
-
-    return NextResponse.json({ submission: mapSubmissionRow(data as SubmissionRow) });
+    await requireAdmin(request);
+    return await updateLink((await params).id, null);
   } catch (error) {
-    return jsonError(error);
+    return jsonError(error, "admin-export-link");
   }
 }

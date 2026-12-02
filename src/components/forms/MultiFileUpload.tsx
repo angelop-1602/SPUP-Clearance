@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
 
 interface MultiFileUploadProps {
   files: File[];
@@ -8,6 +9,7 @@ interface MultiFileUploadProps {
   error?: string;
   isRequired?: boolean;
   maxTotalSizeLabel?: string;
+  disabled?: boolean;
 }
 
 export function MultiFileUpload({
@@ -16,6 +18,7 @@ export function MultiFileUpload({
   error,
   isRequired = true,
   maxTotalSizeLabel,
+  disabled = false,
 }: MultiFileUploadProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDragActive, setIsDragActive] = useState(false);
@@ -29,6 +32,7 @@ export function MultiFileUpload({
   };
 
   const addFiles = (newFiles: File[]) => {
+    if (disabled) return;
     onFilesChange([...files, ...newFiles]);
   };
 
@@ -79,17 +83,17 @@ export function MultiFileUpload({
 
   return (
     <div className="space-y-3">
-      <label className="block text-sm font-medium text-gray-700">
-        Upload Files {isRequired && "*"}
-      </label>
+      <p className="text-sm font-medium text-foreground">
+        Upload files {isRequired ? "*" : "(optional)"}
+      </p>
 
       <div
         className={`rounded-lg border-2 border-dashed p-5 sm:p-6 transition-colors ${
           isDragActive
             ? "border-primary bg-primary/5"
             : error
-            ? "border-red-400 bg-red-50"
-            : "border-gray-300 bg-gray-50 hover:bg-gray-100"
+            ? "border-error-border bg-error-surface"
+            : "border-input bg-background"
         }`}
         onDragEnter={handleDrag}
         onDragOver={handleDrag}
@@ -99,6 +103,7 @@ export function MultiFileUpload({
         <input
           ref={inputRef}
           type="file"
+          aria-label="Files to upload"
           multiple
           onChange={handleInputChange}
           className="hidden"
@@ -107,15 +112,17 @@ export function MultiFileUpload({
         <div className="text-center space-y-2">
           <p className="text-sm text-gray-700">
             Drag and drop files here, or{" "}
-            <button
+            <Button id="upload-browse"
               type="button"
+              size="sm"
+              variant="outline"
               onClick={openFileSelector}
-              className="font-medium text-primary hover:text-primary/80"
+              aria-describedby={error ? "upload-help upload-error" : "upload-help"}
             >
-              browse files
-            </button>
+              Browse files
+            </Button>
           </p>
-          <p className="text-xs text-gray-500">
+          <p id="upload-help" className="text-xs text-muted-foreground">
             Multiple files supported. All file types are accepted.
             {maxTotalSizeLabel ? ` Up to ${maxTotalSizeLabel} total.` : ""}
           </p>
@@ -131,7 +138,7 @@ export function MultiFileUpload({
             <button
               type="button"
               onClick={clearFiles}
-              className="text-xs text-red-600 hover:text-red-700 font-medium"
+              className="min-h-9 px-2 text-xs font-medium text-error-ink underline"
             >
               Clear all
             </button>
@@ -151,8 +158,9 @@ export function MultiFileUpload({
                 </div>
                 <button
                   type="button"
+                  aria-label={`Remove ${file.name}`}
                   onClick={() => removeFile(index)}
-                  className="text-xs text-red-600 hover:text-red-700 font-medium whitespace-nowrap"
+                  className="min-h-9 px-2 text-xs font-medium whitespace-nowrap text-error-ink underline"
                 >
                   Remove
                 </button>
@@ -162,7 +170,7 @@ export function MultiFileUpload({
         </div>
       )}
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      {error && <p id="upload-error" role="alert" className="text-sm text-error-ink">{error}</p>}
     </div>
   );
 }

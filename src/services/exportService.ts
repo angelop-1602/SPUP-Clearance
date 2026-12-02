@@ -1,7 +1,7 @@
 "use client";
 
 import { Student } from '@/types';
-import { getSubmissionDownloadUrl } from '@/services/submissions';
+import { getSubmissionDownloadPath } from '@/services/submissions';
 
 /**
  * Export Service for downloading and managing cleared submissions
@@ -81,119 +81,34 @@ function getSubmissionZipFileName(submission: Student) {
   return `${getSubmissionFolderName(submission)}.zip`;
 }
 
-async function fetchSubmissionZipBlob(
+async function saveSubmissionZip(
+  root: FileSystemDirectoryHandle,
   submission: Student,
   onProgress?: (progress: DownloadProgress) => void
-): Promise<Blob> {
-  const downloadURL = submission.zipFile || await getSubmissionDownloadUrl(submission.id);
-
-  const response = await fetch('/api/download-submission', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url: downloadURL })
-  });
-
-  if (!response.ok) {
-    throw new Error(`Failed to fetch ZIP: ${response.status} ${response.statusText}`);
-  }
-
-  const contentType = response.headers.get('content-type') || 'application/zip';
-  const contentLength = Number(response.headers.get('content-length')) || undefined;
-
-  if (!response.body) {
-    const blob = await response.blob();
-    onProgress?.({ loaded: blob.size, total: contentLength || blob.size });
-    return blob;
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let loaded = 0;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    chunks.push(value);
-    loaded += value.byteLength;
-    onProgress?.({ loaded, total: contentLength });
-  }
-
-  return new Blob(chunks, { type: contentType });
-}
-
-async function writeBlobToDirectoryFile(
-  root: FileSystemDirectoryHandle,
-  fileName: string,
-  blob: Blob
 ) {
-  const fileHandle = await root.getFileHandle(fileName, { create: true });
-  const writable = await fileHandle.createWritable();
-  await writable.write(blob);
-  await writable.close();
-}
-
-/**
- * Downloads a single submission file with improved error handling and debugging
- * This function only initiates the download - it doesn't guarantee completion
- */
-export async function downloadSubmissionFile(submission: Student): Promise<void> {
-  try {
-    console.log('Starting download for submission:', submission.id);
-    
-    const sanitizedName = submission.name.replace(/[^a-zA-Z0-9\s]/g, '').replace(/\s+/g, '_');
-    const customFileName = `${sanitizedName}_${submission.id}.zip`;
-    const downloadURL = submission.zipFile || await getSubmissionDownloadUrl(submission.id);
-
-    const link = document.createElement('a');
-    link.href = downloadURL;
-    link.download = customFileName;
-    link.style.display = 'none';
-    
-    document.body.appendChild(link);
-    console.log('Triggering download...');
-    
-    try {
-      link.click();
-      console.log('Standard click executed');
-    } catch (clickError) {
-      console.warn('Standard click failed:', clickError);
-      const clickEvent = new MouseEvent('click', {
-        view: window,
-        bubbles: true,
-        cancelable: false
-      });
-      link.dispatchEvent(clickEvent);
-      console.log('MouseEvent dispatch executed');
-    }
-    
-    setTimeout(() => {
-      if (document.body.contains(link)) {
-        document.body.removeChild(link);
-      }
-    }, 100);
-    
-    console.log('Download initiated successfully');
-  } catch (error) {
-    console.error('Download initiation failed:', error);
-    throw error;
+  const response = await fetch(getSubmissionDownloadPath(submission.id), { cache: 'no-store' });
+  if (!response.ok || !response.body) {
+    throw new Error(`Could not download ZIP (${response.status})`);
   }
-}
 
-/**
- * Downloads a file and returns a promise that resolves immediately
- * The confirmation dialog is now handled by the UI components
- */
-export async function downloadWithConfirmation(submission: Student): Promise<void> {
+  const total = Number(response.headers.get('content-length')) || undefined;
+  let loaded = 0;
   try {
-    // Initiate the download
-    await downloadSubmissionFile(submission);
-    
-    // Wait a moment for the download to start
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    
-    // Return successfully - confirmation is now handled by UI
+    const file = await root.getFileHandle(getSubmissionZipFileName(submission), { create: true });
+    const writable = await file.createWritable();
+    const progress = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        loaded += chunk.byteLength;
+        onProgress?.({ loaded, total });
+        controller.enqueue(chunk);
+      },
+      flush() {
+        if (total && loaded !== total) throw new Error('The ZIP download was incomplete.');
+      },
+    });
+    await response.body.pipeThrough(progress).pipeTo(writable);
   } catch (error) {
+    if (!response.body.locked) await response.body.cancel().catch(() => undefined);
     throw error;
   }
 }
@@ -260,7 +175,7 @@ export async function downloadSubmissionAsZipFile(
     message: `Downloading ZIP for ${submission.name}.`,
   });
 
-  const zipBlob = await fetchSubmissionZipBlob(submission, ({ loaded, total }) => {
+  await saveSubmissionZip(rootDirHandle, submission, ({ loaded, total }) => {
     options.onProgress?.({
       stage: 'downloading',
       current: 1,
@@ -271,20 +186,6 @@ export async function downloadSubmissionAsZipFile(
       bytesTotal: total,
     });
   });
-
-  options.onProgress?.({
-    stage: 'writing',
-    current: 1,
-    total: 1,
-    submission,
-    message: `Writing ${submission.name}'s ZIP file locally.`,
-  });
-
-  await writeBlobToDirectoryFile(
-    rootDirHandle,
-    getSubmissionZipFileName(submission),
-    zipBlob
-  );
 
   options.onProgress?.({
     stage: 'completed',
@@ -353,7 +254,7 @@ export async function bulkDownloadSubmissionsAsZipFiles(
         message: `Downloading ZIP for ${submission.name}.`,
       });
 
-      const zipBlob = await fetchSubmissionZipBlob(submission, ({ loaded, total }) => {
+      await saveSubmissionZip(exportRoot, submission, ({ loaded, total }) => {
         options.onProgress?.({
           stage: 'downloading',
           current,
@@ -364,20 +265,6 @@ export async function bulkDownloadSubmissionsAsZipFiles(
           bytesTotal: total,
         });
       });
-
-      options.onProgress?.({
-        stage: 'writing',
-        current,
-        total: submissions.length,
-        submission,
-        message: `Writing ZIP file for ${submission.name}.`,
-      });
-
-      await writeBlobToDirectoryFile(
-        exportRoot,
-        getSubmissionZipFileName(submission),
-        zipBlob
-      );
 
       result.exported.push(submission);
       options.onProgress?.({
@@ -404,6 +291,3 @@ export async function bulkDownloadSubmissionsAsZipFiles(
 
   return result;
 }
-
-export const downloadSubmissionAsFolder = downloadSubmissionAsZipFile;
-export const bulkDownloadSubmissionsAsFolder = bulkDownloadSubmissionsAsZipFiles;

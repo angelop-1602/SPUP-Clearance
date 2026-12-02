@@ -1,7 +1,10 @@
 "use client";
 
-import React, { useState, useCallback, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Student, FilterOptions } from '@/types';
+import { Button } from '@/components/ui/button';
+import dynamic from 'next/dynamic';
+import { DialogLoading, StatusMessage } from '@/components/ui/PortalLayout';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { EllipsisVertical, Eye, Download, CheckCircle, Edit, ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
 import {
@@ -22,8 +25,8 @@ import {
   updateSubmissionStatus,
 } from '@/services/submissions';
 import { ConfirmationDialog } from '@/components/ui/ConfirmationDialog';
-import { EditSubmissionDialog } from '@/components/admin/EditSubmissionDialog';
 import { toast } from 'sonner';
+import { useConfirmation } from '@/hooks/useConfirmation';
 import { useDebounce } from '@/hooks/useDebounce';
 import {
   getResearchTypeLabel,
@@ -38,7 +41,6 @@ import {
 interface AdminTableProps {
   submissions: Student[];
   onViewSubmission: (submission: Student) => void;
-  onFiltersChange: (filters: FilterOptions) => void;
   isLoading?: boolean;
   onSubmissionUpdate?: () => void;
 }
@@ -46,9 +48,20 @@ interface AdminTableProps {
 type TabType = 'all' | 'pending' | 'cleared';
 
 const ITEMS_PER_PAGE = 10;
+const EditSubmissionDialog = dynamic(() => import('@/components/admin/EditSubmissionDialog').then((module) => module.EditSubmissionDialog), { loading: DialogLoading });
+
+async function settleSubmissionActions<T>(submissions: Student[], action: (submission: Student) => Promise<T>) {
+  const results: PromiseSettledResult<T>[] = [];
+  const batchSize = 6;
+  for (let index = 0; index < submissions.length; index += batchSize) {
+    const group = submissions.slice(index, index + batchSize);
+    results.push(...await Promise.allSettled(group.map(action)));
+  }
+  return results;
+}
 
 function hasStoredFile(submission: Student): boolean {
-  return Boolean(submission.zipFile || submission.zipPath);
+  return Boolean(submission.zipPath);
 }
 
 function canExportSubmission(submission: Student): boolean {
@@ -77,10 +90,10 @@ function markSubmissionClearedLocally(submission: Student): Student {
 export function AdminTable({ 
   submissions, 
   onViewSubmission, 
-  onFiltersChange, 
   isLoading = false,
   onSubmissionUpdate
 }: AdminTableProps) {
+  const { confirm, dialogProps } = useConfirmation();
   const [filters, setFilters] = useState<FilterOptions>({
     researchType: 'all',
     searchTerm: '',
@@ -97,6 +110,7 @@ export function AdminTable({
   
   // Pagination state
   const [currentPage, setCurrentPage] = useState(1);
+  const [sort, setSort] = useState('newest');
 
   // Dialog states
   const [editDialogOpen, setEditDialogOpen] = useState(false);
@@ -105,36 +119,14 @@ export function AdminTable({
   
   // Local state for optimistic updates
   const [localSubmissions, setLocalSubmissions] = useState<Student[]>(submissions);
-  const [isDeleting, setIsDeleting] = useState<Set<string>>(new Set());
   const [isBulkExporting, setIsBulkExporting] = useState(false);
   const [isBulkClearing, setIsBulkClearing] = useState(false);
   const [bulkExportProgress, setBulkExportProgress] = useState<BulkExportProgress | null>(null);
   const [downloadingSubmissionIds, setDownloadingSubmissionIds] = useState<Set<string>>(new Set());
 
-  const releaseInteractionLock = useCallback(() => {
-    if (typeof document === 'undefined') return;
-    if (document.body.style.pointerEvents === 'none') {
-      document.body.style.pointerEvents = '';
-    }
-  }, []);
-  
-  // Sync local submissions with props when they change
-  // But skip sync if we have pending deletions (to preserve optimistic updates)
   useEffect(() => {
-    if (isDeleting.size === 0) {
-      setLocalSubmissions(submissions);
-    }
-  }, [submissions, isDeleting.size]);
-
-  useEffect(() => {
-    if (editDialogOpen || deleteDialogOpen) return;
-
-    const timer = window.setTimeout(() => {
-      releaseInteractionLock();
-    }, 0);
-
-    return () => window.clearTimeout(timer);
-  }, [editDialogOpen, deleteDialogOpen, releaseInteractionLock]);
+    setLocalSubmissions(submissions);
+  }, [submissions]);
 
   useEffect(() => {
     if (!isBulkExporting && downloadingSubmissionIds.size === 0) return;
@@ -148,45 +140,17 @@ export function AdminTable({
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, [downloadingSubmissionIds.size, isBulkExporting]);
   
-  // Update filters when debounced search term changes
   useEffect(() => {
-    const newFilters = { ...filters, searchTerm: debouncedSearchTerm };
-    setFilters(newFilters);
-    onFiltersChange(newFilters);
-    setCurrentPage(1); // Reset to first page when search changes
-  }, [debouncedSearchTerm]);
-  
-  // Update filters when tab changes (tabs still work but don't affect filter state)
-  useEffect(() => {
-    setCurrentPage(1); // Reset to first page when tab changes
-  }, [activeTab]);
+    setCurrentPage(1);
+  }, [activeTab, debouncedSearchTerm, sort]);
 
   const handleFilterChange = (key: keyof FilterOptions, value: string) => {
     if (key === 'searchTerm') {
       setSearchInput(value);
-      return;
+    } else {
+      setFilters({ researchType: value as FilterOptions['researchType'] });
+      setCurrentPage(1);
     }
-    
-    // Type-safe filter update for researchType
-    if (key === 'researchType') {
-      const newFilters: FilterOptions = {
-        ...filters,
-        researchType: value as FilterOptions['researchType']
-      };
-      setFilters(newFilters);
-      onFiltersChange(newFilters);
-      setCurrentPage(1); // Reset to first page when filters change
-    }
-  };
-
-  const formatDate = (date: Date) => {
-    return new Intl.DateTimeFormat('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(date);
   };
 
   const uniqueResearchTypes = Array.from(
@@ -227,7 +191,7 @@ export function AdminTable({
     
     // Apply search filter
     if (debouncedSearchTerm) {
-      const searchTerm = debouncedSearchTerm.toLowerCase();
+      const searchTerm = debouncedSearchTerm.trim().toLowerCase();
       filtered = filtered.filter(submission =>
         submission.name.toLowerCase().includes(searchTerm) ||
         submission.studentId.toLowerCase().includes(searchTerm) ||
@@ -236,11 +200,18 @@ export function AdminTable({
       );
     }
     
-    return filtered;
-  }, [localSubmissions, activeTab, filters.researchType, debouncedSearchTerm]);
+    if (sort === 'name') return filtered.toSorted((first, second) => first.name.localeCompare(second.name) || second.submittedAt.getTime() - first.submittedAt.getTime());
+    return filtered.toSorted((first, second) => sort === 'oldest'
+      ? first.submittedAt.getTime() - second.submittedAt.getTime()
+      : second.submittedAt.getTime() - first.submittedAt.getTime());
+  }, [localSubmissions, activeTab, filters.researchType, debouncedSearchTerm, sort]);
   
   // Pagination logic
   const totalPages = Math.ceil(filteredSubmissions.length / ITEMS_PER_PAGE);
+
+  useEffect(() => {
+    setCurrentPage((page) => Math.min(page, Math.max(1, totalPages)));
+  }, [totalPages]);
   const paginatedSubmissions = useMemo(() => {
     const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
     const endIndex = startIndex + ITEMS_PER_PAGE;
@@ -267,12 +238,6 @@ export function AdminTable({
   const bulkExportPercent = bulkExportProgress ? getExportProgressPercent(bulkExportProgress) : 0;
   const bulkExportDetail = bulkExportProgress ? getExportProgressDetail(bulkExportProgress) : '';
   
-  // Truncate name function
-  const truncateName = (name: string, maxLength: number = 25) => {
-    if (name.length <= maxLength) return name;
-    return name.substring(0, maxLength) + '...';
-  };
-
   // Dialog handlers
   const handleDownloadClick = async (submission: Student) => {
     if (submission.isExported) {
@@ -308,9 +273,18 @@ export function AdminTable({
         },
       });
 
-      const shouldDelete = window.confirm(
-        `${submission.name}'s ZIP file was saved locally.\n\nChoose OK to delete the cloud copy now, or Cancel to keep the cloud copy. The submission will be marked downloaded either way.`
-      );
+      if (submission.status !== 'Cleared') {
+        toast.success('ZIP saved for review. The cloud archive was kept.', { id: toastId });
+        return;
+      }
+
+      const shouldDelete = await confirm({
+        title: 'Remove the cloud copy?',
+        description: `${submission.name}'s ZIP is saved locally. The submission will be marked downloaded either way.`,
+        confirmText: 'Remove cloud copy',
+        cancelText: 'Keep cloud copy',
+        variant: 'destructive',
+      });
 
       setBulkExportProgress({
         stage: 'marking',
@@ -333,7 +307,7 @@ export function AdminTable({
 
       toast.success(
         shouldDelete
-          ? `Downloaded ${submission.name}'s submission and deleted its stored documents.`
+          ? `Downloaded ${submission.name}'s submission and requested cloud archive cleanup.`
           : `Downloaded ${submission.name}'s submission. Stored documents were kept.`,
         { id: toastId }
       );
@@ -360,12 +334,12 @@ export function AdminTable({
       });
       toast.error(message, { id: toastId });
     } finally {
+      onSubmissionUpdate?.();
       setDownloadingSubmissionIds((currentIds) => {
         const nextIds = new Set(currentIds);
         nextIds.delete(submission.id);
         return nextIds;
       });
-      releaseInteractionLock();
     }
   };
 
@@ -397,9 +371,13 @@ export function AdminTable({
         message: `Finished saving ${result.exported.length} ZIP files locally.`,
       });
 
-      const shouldDelete = result.exported.length > 0 && window.confirm(
-        `${result.exported.length} submission ZIP files were saved locally.\n\nDelete their documents from cloud storage now?`
-      );
+      const shouldDelete = result.exported.length > 0 && await confirm({
+        title: 'Remove the exported cloud copies?',
+        description: `${result.exported.length} ZIP archives were saved locally. The submissions will be marked downloaded either way.`,
+        confirmText: 'Remove cloud copies',
+        cancelText: 'Keep cloud copies',
+        variant: 'destructive',
+      });
 
       if (result.exported.length > 0) {
         setBulkExportProgress({
@@ -412,10 +390,8 @@ export function AdminTable({
         });
       }
 
-      const markResults = await Promise.allSettled(
-        result.exported.map((submission) =>
-          markSubmissionAsExported(submission.id, shouldDelete)
-        )
+      const markResults = await settleSubmissionActions(result.exported, (submission) =>
+        markSubmissionAsExported(submission.id, shouldDelete)
       );
       const markedIds = new Set(
         result.exported
@@ -439,11 +415,10 @@ export function AdminTable({
           `Downloaded ${markedIds.size} submissions. ${result.failed.length + markFailedCount} were not marked downloaded.`,
           { id: toastId }
         );
-        console.warn('Bulk export failures:', { exportFailures: result.failed, markResults });
       } else {
         toast.success(
           shouldDelete
-            ? `Downloaded ${markedIds.size} submissions and deleted their stored documents.`
+            ? `Downloaded ${markedIds.size} submissions and requested cloud archive cleanup.`
             : `Downloaded ${markedIds.size} submissions. Stored documents were kept.`,
           { id: toastId }
         );
@@ -471,7 +446,7 @@ export function AdminTable({
       toast.error(message, { id: toastId });
     } finally {
       setIsBulkExporting(false);
-      releaseInteractionLock();
+      onSubmissionUpdate?.();
     }
   };
 
@@ -481,12 +456,14 @@ export function AdminTable({
       return;
     }
 
-    const confirmed = window.confirm(
-      `Mark ${bulkClearCandidates.length} currently filtered submission(s) as cleared?\n\nFor undergraduate submissions, this will also mark the leader and all members as cleared.`
-    );
+    const confirmed = await confirm({
+      title: 'Clear the filtered submissions?',
+      description: `Mark ${bulkClearCandidates.length} filtered submissions as cleared. For undergraduate submissions, this clears the leader and all group members.`,
+      confirmText: 'Clear submissions',
+      cancelText: 'Keep pending',
+    });
 
     if (!confirmed) {
-      releaseInteractionLock();
       return;
     }
 
@@ -497,12 +474,10 @@ export function AdminTable({
     });
 
     try {
-      const clearResults = await Promise.allSettled(
-        bulkClearCandidates.map((submission) =>
-          submission.level === 'undergrad'
-            ? setUndergradAllClear(submission.id, true)
-            : updateSubmissionStatus(submission.id, 'Cleared')
-        )
+      const clearResults = await settleSubmissionActions(bulkClearCandidates, (submission) =>
+        submission.level === 'undergrad'
+          ? setUndergradAllClear(submission.id, true)
+          : updateSubmissionStatus(submission.id, 'Cleared')
       );
       const clearedIds = new Set(
         bulkClearCandidates
@@ -526,7 +501,6 @@ export function AdminTable({
           `Marked ${clearedIds.size} submissions as cleared. ${failedCount} failed.`,
           { id: toastId }
         );
-        console.warn('Bulk clear failures:', clearResults);
       } else {
         toast.success(`Marked ${clearedIds.size} submissions as cleared.`, {
           id: toastId,
@@ -537,7 +511,7 @@ export function AdminTable({
       toast.error('Failed to bulk clear submissions.', { id: toastId });
     } finally {
       setIsBulkClearing(false);
-      releaseInteractionLock();
+      onSubmissionUpdate?.();
     }
   };
 
@@ -575,14 +549,10 @@ export function AdminTable({
       })
       .catch((error) => {
         console.error('Clear error:', error);
-        toast.error('Failed to mark submission as cleared.', { id: clearToastId });
+        toast.error(error instanceof Error ? error.message : 'Could not mark submission as cleared.', { id: clearToastId });
       })
-      .finally(() => {
-        releaseInteractionLock();
-      });
+      .finally(() => onSubmissionUpdate?.());
   };
-
-  // Removed handleClearConfirm - now using direct optimistic updates
 
   const handleEditClick = (submission: Student) => {
     setSelectedSubmission(submission);
@@ -596,149 +566,55 @@ export function AdminTable({
 
   const handleDeleteConfirm = async () => {
     if (!selectedSubmission) return;
-    
-    const submissionToDelete = selectedSubmission;
-    const submissionId = submissionToDelete.id;
-    const submissionName = submissionToDelete.name;
-    
-    // Close the dialog before the async deletion starts.
+    const { id, name, version } = selectedSubmission;
     setDeleteDialogOpen(false);
-    
-    // Mark as deleting to prevent state sync conflicts
-    setIsDeleting(prev => new Set(prev).add(submissionId));
-    
-    // Show processing toast
-    toast.loading(`Deleting ${submissionName}'s submission...`, { id: `delete-${submissionId}` });
-    
-    // Optimistically update local state immediately (like handleClearClick does)
-    setLocalSubmissions(prevSubmissions => 
-      prevSubmissions.filter(s => s.id !== submissionId)
-    );
-    
-    // Perform deletion - no parent reload needed, just like handleClearClick
-    deleteSubmission(submissionId)
-      .then(() => {
-        // Remove from deleting set
-        setIsDeleting(prev => {
-          const next = new Set(prev);
-          next.delete(submissionId);
-          return next;
-        });
-        
-        // No onSubmissionUpdate call - local state is already updated
-        // This matches the pattern used in handleClearClick
-        toast.success(`${submissionName}'s submission has been deleted.`, { id: `delete-${submissionId}` });
-      })
-      .catch((error) => {
-        console.error('Delete error:', error);
-        
-        // Remove from deleting set
-        setIsDeleting(prev => {
-          const next = new Set(prev);
-          next.delete(submissionId);
-          return next;
-        });
-        
-        // On error, reload from parent to get correct state
-        if (onSubmissionUpdate) {
-          onSubmissionUpdate();
-        }
-        
-        toast.error('Failed to delete submission. Please try again.', { id: `delete-${submissionId}` });
-      })
-      .finally(() => {
-        setSelectedSubmission(null);
-        releaseInteractionLock();
-      });
+    setSelectedSubmission(null);
+    setLocalSubmissions((current) => current.filter((submission) => submission.id !== id));
+
+    const toastId = `delete-${id}`;
+    toast.loading(`Deleting ${name}'s submission...`, { id: toastId });
+    try {
+      await deleteSubmission(id, version);
+      toast.success("Submission deleted.", { id: toastId });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not delete submission.", { id: toastId });
+    } finally {
+      onSubmissionUpdate?.();
+    }
   };
 
   if (isLoading) {
-    return (
-      <div className="bg-white rounded-lg shadow-md p-8 text-center">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
-        <p className="mt-4 text-gray-600">Loading submissions...</p>
-      </div>
-    );
+    return <StatusMessage>Loading submissions?</StatusMessage>;
   }
 
   return (
-    <div className="bg-white rounded-lg shadow-md">
-      {/* Tabs */}
-      <div className="border-b border-gray-200">
-        <nav className="flex space-x-8 px-6 pt-4" aria-label="Tabs">
-          <button
-            onClick={() => setActiveTab('all')}
-            className={`whitespace-nowrap py-2 px-1 border-b-2 font-medium text-sm ${
-              activeTab === 'all'
-                ? 'border-blue-500 text-blue-600'
-                : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-            }`}
-          >
-            All Submissions ({tabCounts.all})
-          </button>
-          <button
-            onClick={() => setActiveTab('pending')}
-            className={`whitespace-nowrap py-2 px-1 border-b-2 font-medium text-sm ${
-              activeTab === 'pending'
-                ? 'border-yellow-500 text-yellow-600'
-                : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-            }`}
-          >
-            Pending ({tabCounts.pending})
-          </button>
-          <button
-            onClick={() => setActiveTab('cleared')}
-            className={`whitespace-nowrap py-2 px-1 border-b-2 font-medium text-sm ${
-              activeTab === 'cleared'
-                ? 'border-green-500 text-green-600'
-                : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-            }`}
-          >
-            Cleared ({tabCounts.cleared})
-          </button>
-        </nav>
-      </div>
-      
-      {/* Filters */}
-      <div className="p-6 border-b border-gray-200">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
-          <h2 className="text-lg font-semibold text-gray-900">
-            {activeTab === 'all' && 'All Submissions'}
-            {activeTab === 'pending' && 'Pending Submissions'}
-            {activeTab === 'cleared' && 'Cleared Submissions'}
-          </h2>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <button
-              type="button"
-              onClick={handleBulkClearClick}
-              disabled={isBulkClearing || isBulkExporting || bulkClearCandidates.length === 0}
-              className={`inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium text-white transition-colors ${
-                isBulkClearing || isBulkExporting || bulkClearCandidates.length === 0
-                  ? 'bg-gray-400 cursor-not-allowed'
-                  : 'bg-green-600 hover:bg-green-700'
-              }`}
-            >
-              <CheckCircle className="h-4 w-4" />
-              {isBulkClearing
-                ? 'Clearing...'
-                : `Bulk Clear (${bulkClearCandidates.length})`}
-            </button>
-            <button
-              type="button"
-              onClick={handleBulkExportClick}
-              disabled={isBulkExporting || isBulkClearing || bulkExportCandidates.length === 0}
-              className={`inline-flex items-center justify-center gap-2 rounded-md px-4 py-2 text-sm font-medium text-white transition-colors ${
-                isBulkExporting || isBulkClearing || bulkExportCandidates.length === 0
-                  ? 'bg-gray-400 cursor-not-allowed'
-                  : 'bg-orange-600 hover:bg-orange-700'
-              }`}
-            >
-              <Download className="h-4 w-4" />
-              {isBulkExporting
-                ? 'Exporting...'
-                : `Bulk Download ZIPs (${bulkExportCandidates.length})`}
-            </button>
+    <section className="portal-surface" aria-labelledby="submission-queue">
+      <div className="space-y-4 border-b border-line p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 id="submission-queue" className="text-lg font-semibold tracking-tight">Submission queue</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Filter records or take action on multiple submissions.</p>
           </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={handleBulkClearClick}
+              disabled={isBulkClearing || isBulkExporting || bulkClearCandidates.length === 0}>
+              <CheckCircle aria-hidden="true" />
+              {isBulkClearing ? 'Clearing?' : `Clear filtered (${bulkClearCandidates.length})`}
+            </Button>
+            <Button type="button" variant="outline" size="sm" onClick={handleBulkExportClick}
+              disabled={isBulkExporting || isBulkClearing || bulkExportCandidates.length === 0}>
+              <Download aria-hidden="true" />
+              {isBulkExporting ? 'Exporting?' : `Export cleared ZIPs (${bulkExportCandidates.length})`}
+            </Button>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-1 rounded-md bg-background p-1" role="group" aria-label="Submission status filters">
+          {([['all', 'All'], ['pending', 'Pending'], ['cleared', 'Cleared']] as const).map(([tab, label]) => (
+            <button type="button" key={tab} aria-pressed={activeTab === tab} onClick={() => setActiveTab(tab)}
+              className="min-h-10 rounded-md px-2.5 text-sm font-medium text-muted-foreground hover:bg-muted aria-pressed:bg-brand-wash aria-pressed:text-brand-ink">
+              {label} <span className="tabular-nums">({tabCounts[tab]})</span>
+            </button>
+          ))}
         </div>
 
         {bulkExportProgress && (
@@ -763,6 +639,7 @@ export function AdminTable({
             <div
               className="mt-2 h-2 w-full overflow-hidden rounded-full bg-white"
               role="progressbar"
+              aria-label="Archive export progress"
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={bulkExportPercent}
@@ -781,351 +658,135 @@ export function AdminTable({
           </div>
         )}
         
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr]">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Search
-            </label>
-            <input
-              type="text"
-              placeholder="Name, ID, or title..."
-              value={searchInput}
-              onChange={(e) => handleFilterChange('searchTerm', e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
+            <label htmlFor="submission-search" className="mb-1.5 block text-sm font-medium">Search submissions</label>
+            <input id="submission-search" type="search" placeholder="Name, ID, email or title" value={searchInput}
+              onChange={(event) => handleFilterChange('searchTerm', event.target.value)} className="field-control" />
           </div>
-
           <div>
-            <label htmlFor="filter-research-type" className="block text-sm font-medium text-gray-700 mb-1">
-              Research Type
-            </label>
-            <select
-              id="filter-research-type"
-              value={filters.researchType || 'all'}
-              onChange={(e) => handleFilterChange('researchType', e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="all">All Research Types</option>
-              {uniqueResearchTypes.map((type) => (
-                <option key={type} value={type}>
-                  {type}
-                </option>
-              ))}
+            <label htmlFor="filter-research-type" className="mb-1.5 block text-sm font-medium">Research type</label>
+            <select id="filter-research-type" value={filters.researchType || 'all'}
+              onChange={(event) => handleFilterChange('researchType', event.target.value)} className="field-control">
+              <option value="all">All research types</option>
+              {uniqueResearchTypes.map((type) => <option key={type} value={type}>{type}</option>)}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="submission-sort" className="mb-1.5 block text-sm font-medium">Sort by</label>
+            <select id="submission-sort" value={sort} onChange={(event) => setSort(event.target.value)} className="field-control">
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+              <option value="name">Student name</option>
             </select>
           </div>
         </div>
       </div>
 
-      {/* Table - Desktop View */}
-      <div className="hidden lg:block">
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-gray-200">
-          <thead className="bg-gray-50">
-            <tr>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Student
-              </th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Course/Program
-              </th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Research Type
-              </th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Status
-              </th>
-              <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                Actions
-              </th>
-            </tr>
-          </thead>
-          <tbody className="bg-white divide-y divide-gray-200">
-            {paginatedSubmissions.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="px-6 py-8 text-center text-gray-500">
-                  {activeTab === 'all' && 'No submissions found'}
-                  {activeTab === 'pending' && 'No pending submissions'}
-                  {activeTab === 'cleared' && 'No cleared submissions'}
+      {paginatedSubmissions.length === 0 ? (
+        <div className="px-4 py-6 sm:p-5">
+          <StatusMessage>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>{searchInput || filters.researchType !== 'all'
+                ? 'No submissions match your search and filters.'
+                : activeTab === 'pending' ? 'No pending submissions.'
+                : activeTab === 'cleared' ? 'No cleared submissions.' : 'No submissions yet.'}</span>
+              {(searchInput || filters.researchType !== 'all') && (
+                <Button type="button" variant="outline" size="sm" onClick={() => { setSearchInput(''); setFilters({ researchType: 'all' }); }}>Clear filters</Button>
+              )}
+            </div>
+          </StatusMessage>
+        </div>
+      ) : (
+        <table className="data-table table-fixed md:table-auto">
+          <caption className="sr-only">Clearance submissions</caption>
+          <thead><tr>
+            <th scope="col">Student</th>
+            <th scope="col" className="hidden md:table-cell">Course or program</th>
+            <th scope="col" className="hidden lg:table-cell">Research type</th>
+            <th scope="col" className="w-28 md:w-auto">Status</th>
+            <th scope="col" className="w-[4.75rem]"><span className="sr-only sm:not-sr-only">Actions</span></th>
+          </tr></thead>
+          <tbody>
+            {paginatedSubmissions.map((submission) => (
+              <tr key={submission.id}>
+                <td className="[overflow-wrap:anywhere]">
+                  <button type="button" className="portal-link text-left font-semibold"
+                    onClick={() => onViewSubmission(submission)}>
+                    {submission.name}
+                  </button>
+                  <p className="mt-0.5 text-xs text-muted-foreground">{submission.studentId}</p>
+                  <p className="mt-0.5 text-xs text-muted-foreground md:hidden">{submission.level === 'undergrad' ? 'Undergraduate' : 'Graduate'}</p>
+                </td>
+                <td className="hidden max-w-[22rem] [overflow-wrap:anywhere] md:table-cell">
+                  {submission.course}
+                  <p className="mt-0.5 text-xs text-muted-foreground">{submission.level === 'undergrad' ? 'Undergraduate' : 'Graduate'}</p>
+                </td>
+                <td className="hidden max-w-[14rem] [overflow-wrap:anywhere] lg:table-cell">
+                  {getResearchTypeLabel(submission.researchType)}
+                  {!isNotApplicableResearchType(submission.researchType) && submission.adviser && <p className="mt-0.5 text-xs text-muted-foreground">{submission.adviser}</p>}
+                </td>
+                <td><StatusBadge status={submission.status} /></td>
+                <td>
+                  <DropdownMenu modal={false}>
+                    <DropdownMenuTrigger asChild>
+                      <Button type="button" variant="ghost" size="icon" aria-label={`Actions for ${submission.name}`} data-submission-action={submission.id}>
+                        <EllipsisVertical aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem onClick={() => onViewSubmission(submission)}><Eye aria-hidden="true" /> View</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => handleEditClick(submission)}><Edit aria-hidden="true" /> Edit</DropdownMenuItem>
+                      {submission.status !== 'Cleared' && (
+                        <DropdownMenuItem onClick={() => handleClearClick(submission)}><CheckCircle aria-hidden="true" /> {submission.level === 'undergrad' ? 'All clear' : 'Mark as cleared'}</DropdownMenuItem>
+                      )}
+                      <DropdownMenuItem onClick={() => handleDownloadClick(submission)}
+                        disabled={submission.isExported || !hasStoredFile(submission) || downloadingSubmissionIds.has(submission.id)}>
+                        <Download aria-hidden="true" />
+                        {downloadingSubmissionIds.has(submission.id) ? 'Saving?' : submission.isExported ? 'Already downloaded' : hasStoredFile(submission) ? 'Save ZIP' : 'No archive attached'}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => handleDeleteClick(submission)}
+                        className="text-error-ink focus:bg-error-surface focus:text-error-ink"><Trash2 aria-hidden="true" /> Delete</DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
                 </td>
               </tr>
-            ) : (
-              paginatedSubmissions.map((submission) => (
-                <tr key={submission.id} className="hover:bg-gray-50">
-                  {/* Student */}
-                  <td className="px-4 py-4 whitespace-nowrap">
-                    <div>
-                      <div 
-                        className="text-sm font-medium text-gray-900 cursor-help" 
-                        title={submission.name}
-                      >
-                        {truncateName(submission.name)}
-                      </div>
-                      <div className="text-sm text-gray-500">
-                        {submission.studentId}
-                      </div>
-                    </div>
-                  </td>
-                  
-                  {/* Course/Program */}
-                  <td className="px-4 py-4 whitespace-nowrap">
-                    <div className="text-sm text-gray-900">
-                      {submission.course}
-                    </div>
-                    <div className="text-sm text-gray-500 capitalize">
-                      {submission.level}
-                    </div>
-                  </td>
-                  
-                  {/* Research Type */}
-                  <td className="px-4 py-4 whitespace-nowrap">
-                    <div className="text-sm text-gray-900">
-                      {getResearchTypeLabel(submission.researchType)}
-                    </div>
-                    {!isNotApplicableResearchType(submission.researchType) && submission.adviser && (
-                      <div className="text-sm text-gray-500">
-                        Adviser: {truncateName(submission.adviser, 20)}
-                      </div>
-                    )}
-                  </td>
-                  
-                  {/* Status */}
-                  <td className="px-4 py-4 whitespace-nowrap">
-                    <div className="flex items-center">
-                      <StatusBadge status={submission.status} />
-                    </div>
-                  </td>
-                  
-                  
-                  {/* Actions */}
-                  <td className="px-4 py-4 whitespace-nowrap text-sm font-medium">
-                    <DropdownMenu key={`dropdown-${submission.id}`} modal={false}>
-                      <DropdownMenuTrigger asChild>
-                        <button 
-                          className="p-2 hover:bg-gray-100 rounded-md transition-colors"
-                          aria-label={`Actions for ${submission.name}`}
-                        >
-                            <EllipsisVertical className="h-4 w-4 text-gray-600" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" key={`content-${submission.id}`}>
-                        <DropdownMenuItem onClick={() => onViewSubmission(submission)}>
-                          <Eye className="h-4 w-4 mr-2" />
-                          <span>View</span>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => handleEditClick(submission)}>
-                          <Edit className="h-4 w-4 mr-2" />
-                          <span>Edit</span>
-                        </DropdownMenuItem>
-                        {submission.status !== 'Cleared' && (
-                          <DropdownMenuItem onClick={() => handleClearClick(submission)}>
-                            <CheckCircle className="h-4 w-4 mr-2" />
-                            <span>{submission.level === 'undergrad' ? 'All Clear' : 'Mark as Cleared'}</span>
-                          </DropdownMenuItem>
-                        )}
-                        <DropdownMenuItem
-                          onClick={() => handleDownloadClick(submission)}
-                          disabled={submission.isExported || !hasStoredFile(submission) || downloadingSubmissionIds.has(submission.id)}
-                          className={submission.isExported || !hasStoredFile(submission) || downloadingSubmissionIds.has(submission.id) ? "opacity-50 cursor-not-allowed" : ""}
-                        >
-                          <Download className="h-4 w-4 mr-2" />
-                          <span className={submission.isExported || !hasStoredFile(submission) || downloadingSubmissionIds.has(submission.id) ? "text-gray-400" : ""}>
-                            {downloadingSubmissionIds.has(submission.id)
-                              ? "Saving..."
-                              : submission.isExported
-                                ? "Already Downloaded"
-                                : hasStoredFile(submission)
-                                  ? "Save ZIP"
-                                  : "No File Attached"}
-                          </span>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem 
-                          onClick={() => handleDeleteClick(submission)}
-                          className="text-red-600 focus:text-red-600 focus:bg-red-50"
-                        >
-                          <Trash2 className="h-4 w-4 mr-2" />
-                          <span>Delete</span>
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </td>
-                </tr>
-              ))
-            )}
+            ))}
           </tbody>
-          </table>
-        </div>
-      </div>
+        </table>
+      )}
 
-      {/* Mobile Card View */}
-      <div className="lg:hidden divide-y divide-gray-200">
-        {paginatedSubmissions.map((submission: Student) => (
-          <div key={submission.id} className="p-4 hover:bg-gray-50">
-            <div className="flex justify-between items-start mb-2">
-              <div>
-                <h3 className="font-medium text-gray-900 text-sm" title={submission.name}>
-                  {truncateName(submission.name, 20)}
-                </h3>
-                <p className="text-xs text-gray-500">{submission.studentId}</p>
-              </div>
-              <div className="flex flex-col items-end space-y-1">
-                <StatusBadge status={submission.status} />
-              </div>
-            </div>
-            
-            <div className="space-y-1 text-xs text-gray-600 mb-3">
-              <p><span className="font-medium">Course:</span> {submission.course}</p>
-              <p><span className="font-medium">Research Type:</span> {getResearchTypeLabel(submission.researchType)}</p>
-              {!isNotApplicableResearchType(submission.researchType) && submission.researchTitle && (
-                <p><span className="font-medium">Research:</span> <span title={submission.researchTitle}>{truncateName(submission.researchTitle, 30)}</span></p>
-              )}
-              {!isNotApplicableResearchType(submission.researchType) && submission.adviser && (
-                <p><span className="font-medium">Adviser:</span> {truncateName(submission.adviser, 25)}</p>
-              )}
-              <p><span className="font-medium">Level:</span> {submission.level}</p>
-              <p><span className="font-medium">Submitted:</span> {submission.submittedAt.toLocaleDateString()}</p>
-            </div>
-            
-            <div className="flex flex-col space-y-2">
-              <div className="flex space-x-2">
-                <button
-                  onClick={() => onViewSubmission(submission)}
-                  className="flex-1 bg-blue-600 hover:bg-blue-700 text-white text-sm py-2 px-3 rounded-md transition-colors"
-                >
-                  View Details
-                </button>
-                <button
-                  onClick={() => handleEditClick(submission)}
-                  className="flex-1 bg-gray-600 hover:bg-gray-700 text-white text-sm py-2 px-3 rounded-md transition-colors"
-                >
-                  Edit
-                </button>
-              </div>
-              <div className="flex space-x-2">
-                {submission.status !== 'Cleared' && (
-                  <button
-                    onClick={() => handleClearClick(submission)}
-                    className="flex-1 bg-green-600 hover:bg-green-700 text-white text-sm py-2 px-3 rounded-md transition-colors"
-                  >
-                    {submission.level === 'undergrad' ? 'All Clear' : 'Mark as Cleared'}
-                  </button>
-                )}
-                <button
-                  onClick={() => handleDownloadClick(submission)}
-                  disabled={submission.isExported || !hasStoredFile(submission) || downloadingSubmissionIds.has(submission.id)}
-                  className={`flex-1 text-sm py-2 px-3 rounded-md transition-colors ${
-                    submission.isExported || !hasStoredFile(submission) || downloadingSubmissionIds.has(submission.id)
-                      ? "bg-gray-400 cursor-not-allowed text-white" 
-                      : "bg-orange-600 hover:bg-orange-700 text-white"
-                  }`}
-                >
-                  {downloadingSubmissionIds.has(submission.id)
-                    ? "Saving..."
-                    : submission.isExported
-                      ? "Already Downloaded"
-                      : hasStoredFile(submission)
-                        ? "Save ZIP"
-                        : "No File"}
-                </button>
-              </div>
-              <button
-                onClick={() => handleDeleteClick(submission)}
-                className="flex-1 bg-red-600 hover:bg-red-700 text-white text-sm py-2 px-3 rounded-md transition-colors"
-              >
-                Delete
-              </button>
-            </div>
-          </div>
-        ))}
-        
-        {paginatedSubmissions.length === 0 && (
-          <div className="p-8 text-center text-gray-500">
-            {activeTab === 'all' && 'No submissions found'}
-            {activeTab === 'pending' && 'No pending submissions'}
-            {activeTab === 'cleared' && 'No cleared submissions'}
-          </div>
-        )}
-      </div>
-      
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="px-6 py-4 border-t border-gray-200 flex items-center justify-between">
-          <div className="text-sm text-gray-700">
-            Showing {((currentPage - 1) * ITEMS_PER_PAGE) + 1} to{' '}
-            {Math.min(currentPage * ITEMS_PER_PAGE, filteredSubmissions.length)} of{' '}
-            {filteredSubmissions.length} results
-          </div>
-          
-          <div className="flex items-center space-x-2">
-            <button
-              onClick={() => setCurrentPage(prev => Math.max(prev - 1, 1))}
-              disabled={currentPage === 1}
-              className="p-2 text-gray-400 hover:text-gray-600 disabled:opacity-50 disabled:cursor-not-allowed"
-              aria-label="Previous page"
-            >
-              <ChevronLeft className="h-5 w-5" />
-            </button>
-            
-            <div className="flex space-x-1">
-              {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => {
-                // Show first page, last page, current page, and pages around current
-                const showPage = page === 1 || page === totalPages || 
-                  (page >= currentPage - 1 && page <= currentPage + 1);
-                
-                if (!showPage) {
-                  // Show ellipsis
-                  if (page === 2 && currentPage > 4) {
-                    return <span key={page} className="px-2 py-1 text-gray-500">...</span>;
-                  }
-                  if (page === totalPages - 1 && currentPage < totalPages - 3) {
-                    return <span key={page} className="px-2 py-1 text-gray-500">...</span>;
-                  }
-                  return null;
-                }
-                
-                return (
-                  <button
-                    key={page}
-                    onClick={() => setCurrentPage(page)}
-                    className={`px-3 py-1 text-sm rounded-md ${
-                      currentPage === page
-                        ? 'bg-blue-600 text-white'
-                        : 'text-gray-700 hover:bg-gray-100'
-                    }`}
-                  >
-                    {page}
-                  </button>
-                );
-              })}
-            </div>
-            
-            <button
-              onClick={() => setCurrentPage(prev => Math.min(prev + 1, totalPages))}
-              disabled={currentPage === totalPages}
-              className="p-2 text-gray-400 hover:text-gray-600 disabled:opacity-50 disabled:cursor-not-allowed"
-              aria-label="Next page"
-            >
-              <ChevronRight className="h-5 w-5" />
-            </button>
-          </div>
+      {filteredSubmissions.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line p-4">
+          <p role="status" className="text-sm tabular-nums text-muted-foreground">
+            {(currentPage - 1) * ITEMS_PER_PAGE + 1}?{Math.min(currentPage * ITEMS_PER_PAGE, filteredSubmissions.length)} of {filteredSubmissions.length}
+          </p>
+          {totalPages > 1 && (
+            <nav aria-label="Submission pagination" className="flex items-center gap-2">
+              <Button type="button" size="icon" variant="outline" onClick={() => setCurrentPage((page) => Math.max(page - 1, 1))}
+                disabled={currentPage === 1} aria-label="Previous page"><ChevronLeft aria-hidden="true" /></Button>
+              <span className="text-sm tabular-nums">Page {currentPage} of {totalPages}</span>
+              <Button type="button" size="icon" variant="outline" onClick={() => setCurrentPage((page) => Math.min(page + 1, totalPages))}
+                disabled={currentPage === totalPages} aria-label="Next page"><ChevronRight aria-hidden="true" /></Button>
+            </nav>
+          )}
         </div>
       )}
 
-      {/* Clear confirmation dialog removed - now using direct processing */}
+      {dialogProps && <ConfirmationDialog {...dialogProps} />}
 
       {/* Edit Dialog */}
-      <EditSubmissionDialog
+      {editDialogOpen && <EditSubmissionDialog
         isOpen={editDialogOpen}
         onOpenChange={(open) => {
           setEditDialogOpen(open);
           if (!open) {
             setSelectedSubmission(null); // Reset selected submission when dialog closes
-            releaseInteractionLock();
           }
         }}
         submission={selectedSubmission}
         onUpdate={(updatedSubmission?: Student) => {
           // Update local state immediately (optimistic update) - no parent reload needed
-          // This matches the pattern used in handleClearClick
           if (updatedSubmission && selectedSubmission) {
             setLocalSubmissions(prevSubmissions => 
               prevSubmissions.map(s => 
@@ -1134,7 +795,7 @@ export function AdminTable({
             );
           }
         }}
-      />
+      />}
 
       {/* Delete Confirmation Dialog */}
       <ConfirmationDialog
@@ -1143,7 +804,6 @@ export function AdminTable({
           setDeleteDialogOpen(open);
           if (!open) {
             setSelectedSubmission(null); // Reset selected submission when dialog closes
-            releaseInteractionLock();
           }
         }}
         title="Delete Submission"
@@ -1153,6 +813,6 @@ export function AdminTable({
         onConfirm={handleDeleteConfirm}
         variant="destructive"
       />
-    </div>
+    </section>
   );
 } 

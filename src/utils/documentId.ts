@@ -1,17 +1,18 @@
-/**
- * Generates a unique document ID in the format: SPUP_Clearance_2025_XXXXXX
- * Where XXXXXX is a random 6-character alphanumeric string
- */
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
 export function generateDocumentId(): string {
-  const year = new Date().getFullYear();
-  const randomId = Math.random().toString(36).substr(2, 6).toUpperCase();
-  return `SPUP_Clearance_${year}_${randomId}`;
+  let suffix = "";
+  while (suffix.length < 20) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(32))) {
+      // 252 is divisible by 36, so each character has equal probability.
+      if (byte < 252) suffix += ALPHABET[byte % ALPHABET.length];
+      if (suffix.length === 20) break;
+    }
+  }
+
+  return `SPUP_Clearance_${new Date().getFullYear()}_${suffix}`;
 }
 
-/**
- * Validates if a document ID follows the correct format
- */
 export function validateDocumentId(id: string): boolean {
-  const pattern = /^SPUP_Clearance_\d{4}_[A-Z0-9]{6}$/;
-  return pattern.test(id);
-} 
+  return /^SPUP_Clearance_\d{4}_(?:[A-Z0-9]{6}|[A-Z0-9]{20})$/.test(id);
+}

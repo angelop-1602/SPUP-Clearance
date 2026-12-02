@@ -1,4 +1,5 @@
 import JSZip from "jszip";
+import { MAX_FILE_NAME_LENGTH, MAX_SUBMISSION_FILES, exceedsSubmissionUploadLimit } from "@/lib/uploads/constants";
 
 function addDuplicateSuffix(fileName: string, sequence: number): string {
   const dotIndex = fileName.lastIndexOf(".");
@@ -10,7 +11,7 @@ function addDuplicateSuffix(fileName: string, sequence: number): string {
 }
 
 function getUniqueZipFileName(fileName: string, usedNames: Set<string>): string {
-  const safeName = fileName.trim() || "file";
+  const safeName = fileName.trim().replace(/[\\/]/g, "_").slice(0, MAX_FILE_NAME_LENGTH - 8) || "file";
   let candidate = safeName;
   let sequence = 2;
 
@@ -29,6 +30,11 @@ export async function buildSubmissionArchive(files: File[]): Promise<{
 }> {
   if (files.length === 0) {
     return { fileList: [], archive: null };
+  }
+
+  if (files.length > MAX_SUBMISSION_FILES || files.some((file) => file.size === 0) ||
+      exceedsSubmissionUploadLimit(files.reduce((total, file) => total + file.size, 0))) {
+    throw new Error("Select up to 40 non-empty files, with a combined size of 50 MB or less.");
   }
 
   const zip = new JSZip();
@@ -51,6 +57,7 @@ export async function buildSubmissionArchive(files: File[]): Promise<{
     fileList: entries.map((entry) => entry.name),
     archive: await zip.generateAsync({
       type: "blob",
+      mimeType: "application/zip",
       compression: "DEFLATE",
       compressionOptions: { level: 6 },
     }),

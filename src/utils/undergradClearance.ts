@@ -1,6 +1,10 @@
-import { GroupMember, Student } from "@/types";
+import type { GroupMember, Student } from "@/types";
 
 export type UndergradParticipantKey = "leader" | `member:${number}`;
+
+export function isParticipantKey(value: unknown): value is UndergradParticipantKey {
+  return value === "leader" || (typeof value === "string" && /^member:(0|[1-9]\d{0,8})$/.test(value));
+}
 
 export interface UndergradParticipant {
   key: UndergradParticipantKey;
@@ -45,10 +49,9 @@ function deriveStatusFromParticipants(participants: UndergradParticipant[]): Stu
 }
 
 function parseMemberIndex(participantKey: UndergradParticipantKey): number | null {
-  if (participantKey === "leader") return null;
-  const [, indexPart] = participantKey.split(":");
-  const parsed = Number.parseInt(indexPart, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  return participantKey === "leader" || !isParticipantKey(participantKey)
+    ? null
+    : Number(participantKey.slice(7));
 }
 
 export function getUndergradClearanceState(

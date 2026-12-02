@@ -28,8 +28,11 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased`}
       >
+        <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-md focus:bg-surface focus:p-3 focus:font-semibold">
+          Skip to main content
+        </a>
         {children}
-        <Toaster position="bottom-right" richColors theme="light" />
+        <Toaster position="bottom-right" richColors theme="light" closeButton />
       </body>
     </html>
   );

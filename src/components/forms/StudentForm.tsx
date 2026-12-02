@@ -3,9 +3,11 @@
 import React, { useState, useEffect } from "react";
 import { StudentFormData, Level, ResearchType } from "@/types";
 import { MultiFileUpload } from "./MultiFileUpload";
+import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { getDocumentInstructionsForLevel } from "@/constants/documentInstructions";
 import {
+  MAX_SUBMISSION_FILES,
   SUBMISSION_UPLOAD_LIMIT_LABEL,
   exceedsSubmissionUploadLimit,
 } from "@/lib/uploads/constants";
@@ -21,6 +23,8 @@ import {
 interface StudentFormProps {
   onSubmit: (formData: StudentFormData) => void;
   isSubmitting: boolean;
+  submissionStage: string;
+  submissionError: string;
   fixedLevel: Level;
   lockLevel?: boolean;
   fixedResearchType?: ResearchType;
@@ -32,15 +36,13 @@ function getTotalFileSize(files: File[]) {
   return files.reduce((total, file) => total + file.size, 0);
 }
 
-function getUploadLimitError() {
-  return SUBMISSION_UPLOAD_LIMIT_LABEL
-    ? `Selected files are too large. Upload up to ${SUBMISSION_UPLOAD_LIMIT_LABEL} total per submission.`
-    : "";
-}
+const uploadLimitError = `Select up to ${MAX_SUBMISSION_FILES} non-empty files, with a combined size of ${SUBMISSION_UPLOAD_LIMIT_LABEL} or less.`;
 
 export function StudentForm({
   onSubmit,
   isSubmitting,
+  submissionStage,
+  submissionError,
   fixedLevel,
   lockLevel = false,
   fixedResearchType,
@@ -57,7 +59,7 @@ export function StudentForm({
     graduationMonth: "",
     graduationYear: "",
     researchTitle: "",
-    researchType: fixedResearchType ?? ("Thesis" as ResearchType),
+    researchType: fixedResearchType ?? "Thesis",
     groupMembers: [{ name: "", studentID: "" }],
     uploadedFiles: [],
   });
@@ -120,10 +122,12 @@ export function StudentForm({
   };
 
   const addGroupMember = () => {
+    const nextIndex = formData.groupMembers.length;
     setFormData((prev) => ({
       ...prev,
       groupMembers: [...prev.groupMembers, { name: "", studentID: "" }],
     }));
+    requestAnimationFrame(() => document.getElementById(`member-name-${nextIndex}`)?.focus());
   };
 
   const removeGroupMember = (index: number) => {
@@ -136,8 +140,9 @@ export function StudentForm({
   };
 
   const handleFilesChange = (files: File[]) => {
-    if (exceedsSubmissionUploadLimit(getTotalFileSize(files))) {
-      setUploadError(getUploadLimitError());
+    if (files.length > MAX_SUBMISSION_FILES || files.some((file) => file.size === 0) ||
+        exceedsSubmissionUploadLimit(getTotalFileSize(files))) {
+      setUploadError(uploadLimitError);
       return;
     }
 
@@ -151,12 +156,12 @@ export function StudentForm({
 
   const validateForm = (): boolean => {
     if (exceedsSubmissionUploadLimit(getTotalFileSize(formData.uploadedFiles))) {
-      setUploadError(getUploadLimitError());
+      setUploadError(uploadLimitError);
       return false;
     }
 
     if (
-      formData.researchType !== ("Capstone" as ResearchType) &&
+      formData.researchType !== "Capstone" &&
       !isNotApplicableResearchType(formData.researchType) &&
       formData.uploadedFiles.length === 0
     ) {
@@ -171,6 +176,7 @@ export function StudentForm({
     e.preventDefault();
 
     if (!validateForm()) {
+      document.getElementById("upload-browse")?.focus();
       return;
     }
 
@@ -178,7 +184,7 @@ export function StudentForm({
   };
 
   const isNotApplicable = isNotApplicableResearchType(formData.researchType);
-  const isCapstone = formData.researchType === ("Capstone" as ResearchType);
+  const isCapstone = formData.researchType === "Capstone";
   const hasOptionalOnlyPhotoRequirement = isCapstone || isNotApplicable;
   const levelDocumentInstructions = getDocumentInstructionsForLevel(formData.level);
   const documentInstructions = hasOptionalOnlyPhotoRequirement
@@ -194,24 +200,13 @@ export function StudentForm({
   }, [hasOptionalOnlyPhotoRequirement]);
 
   return (
-    <div className="min-h-screen bg-gray-50 py-4 sm:py-8">
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="bg-white rounded-lg shadow-md p-4 sm:p-6 lg:p-8">
-          <div className="text-center mb-6 sm:mb-8">
-            <h1 className="text-2xl sm:text-3xl font-bold text-gray-900 mb-3 sm:mb-4">
-              CPRINT Student Clearance Submission
-            </h1>
-            <p className="text-sm sm:text-base text-gray-600 px-2 sm:px-0">
-              Please fill out all required fields and upload the necessary
-              documents for your clearance request.
-            </p>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-6 sm:space-y-8">
+    <div className="portal-surface p-4 sm:p-7">
+          <form onSubmit={handleSubmit} aria-busy={isSubmitting}>
+            <fieldset disabled={isSubmitting} className="min-w-0 space-y-6 sm:space-y-8">
             {/* Level and Research Type Selection */}
             {!hideAcademicInformation && (
               <div className="border-b border-gray-200 pb-6">
-                <h2 className="text-lg sm:text-xl font-semibold text-gray-900 mb-4">
+                <h2 className="text-lg font-semibold tracking-tight text-foreground mb-4">
                   Academic Information
                 </h2>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -262,7 +257,7 @@ export function StudentForm({
                             e.target.value as ResearchType
                           )
                         }
-                        className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500"
+                        className="field-control"
                       >
                         <option value="Capstone">Capstone</option>
                         <option value="Thesis">Thesis</option>
@@ -275,10 +270,10 @@ export function StudentForm({
               </div>
             )}
 
-            {/* Basic Information */}
-            <div className="space-y-4 sm:space-y-6">
-              <h2 className="text-lg sm:text-xl font-semibold text-gray-900">
-                Basic Information
+            {/* Student and research details */}
+            <div className="space-y-4">
+              <h2 className="text-lg font-semibold tracking-tight text-foreground">
+                Student and research details
               </h2>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
@@ -288,22 +283,19 @@ export function StudentForm({
                     className="block text-sm font-medium text-gray-700 mb-2"
                   >
                     {formData.level === "undergrad"
-                      ? "Leader Name (First Name Middle Initial Last Name)*"
-                      : "Full Name (First Name Middle Initial Last Name)*"}
+                      ? "Leader full name *"
+                      : "Full name *"}
                   </label>
                   <input
-                    id="name"
+                    id="name" maxLength={160} autoComplete="name"
                     type="text"
                     required
                     value={formData.name}
                     onChange={(e) => handleInputChange("name", e.target.value)}
-                    className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 text-base"
-                    placeholder={
-                      formData.level === "undergrad"
-                        ? "Enter leader name"
-                        : "Enter your full name"
-                    }
+                    className="field-control"
+                    placeholder="e.g. Maria A. Santos" aria-describedby="name-format"
                   />
+                  <p id="name-format" className="mt-1 text-xs text-muted-foreground">First name, middle initial, last name</p>
                 </div>
 
                 <div>
@@ -314,16 +306,12 @@ export function StudentForm({
                     Email Address *
                   </label>
                   <input
-                    id="email"
+                    id="email" maxLength={254} autoComplete="email"
                     type="email"
                     required
                     value={formData.email}
                     onChange={(e) => handleInputChange("email", e.target.value)}
-                    className={`w-full px-3 py-2.5 sm:py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 text-base ${
-                      formData.email && !formData.email.includes("@")
-                        ? "border-red-500"
-                        : "border-gray-300"
-                    }`}
+                    className="field-control"
                     placeholder="your.email@example.com"
                   />
                 </div>
@@ -336,18 +324,14 @@ export function StudentForm({
                     Student ID *
                   </label>
                   <input
-                    id="studentId"
+                    id="studentId" maxLength={64}
                     type="text"
                     required
                     value={formData.studentId}
                     onChange={(e) =>
                       handleInputChange("studentId", e.target.value)
                     }
-                    className={`w-full px-3 py-2.5 sm:py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 text-base ${
-                      formData.studentId && formData.studentId.length < 4
-                        ? "border-red-500"
-                        : "border-gray-300"
-                    }`}
+                    className="field-control"
                     placeholder="Enter your student ID"
                   />
                 </div>
@@ -359,18 +343,14 @@ export function StudentForm({
                     Course *
                   </label>
                   <input
-                    id="course"
+                    id="course" maxLength={160}
                     type="text"
                     required
                     value={formData.course}
                     onChange={(e) =>
                       handleInputChange("course", e.target.value)
                     }
-                    className={`w-full px-3 py-2.5 sm:py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 text-base ${
-                      formData.course && formData.course.length < 2
-                        ? "border-red-500"
-                        : "border-gray-300"
-                    }`}
+                    className="field-control"
                     placeholder="e.g., BSIT, BSCS, MIT, etc."
                   />
                 </div>
@@ -385,14 +365,14 @@ export function StudentForm({
                         Research Title *
                       </label>
                       <input
-                        id="researchTitle"
+                        id="researchTitle" maxLength={500}
                         type="text"
                         required={!isNotApplicable}
                         value={formData.researchTitle}
                         onChange={(e) =>
                           handleInputChange("researchTitle", e.target.value)
                         }
-                        className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 text-base"
+                        className="field-control"
                         placeholder="Enter your research title"
                       />
                     </div>
@@ -404,18 +384,14 @@ export function StudentForm({
                         Research Adviser *
                       </label>
                       <input
-                        id="adviser"
+                        id="adviser" maxLength={160}
                         type="text"
                         required={!isNotApplicable}
                         value={formData.adviser}
                         onChange={(e) =>
                           handleInputChange("adviser", e.target.value)
                         }
-                        className={`w-full px-3 py-2.5 sm:py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 text-base ${
-                          !isNotApplicable && formData.adviser && formData.adviser.length < 2
-                            ? "border-red-500"
-                            : "border-gray-300"
-                        }`}
+                        className="field-control"
                         placeholder="Enter your adviser's name"
                       />
                     </div>
@@ -440,7 +416,7 @@ export function StudentForm({
                         onChange={(e) =>
                           handleInputChange("graduationMonth", e.target.value)
                         }
-                        className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 text-base"
+                        className="field-control"
                       >
                         <option value="">Select Month</option>
                         <option value="January">January</option>
@@ -472,7 +448,7 @@ export function StudentForm({
                         onChange={(e) =>
                           handleInputChange("graduationYear", e.target.value)
                         }
-                        className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 text-base"
+                        className="field-control"
                       >
                         <option value="">Select Year</option>
                         {Array.from({ length: 16 }, (_, i) => {
@@ -493,10 +469,10 @@ export function StudentForm({
 
             {/* Group Members (Undergraduate only and not Not Applicable) */}
             {formData.level === "undergrad" && !isNotApplicable && (
-              <div className="space-y-6">
+              <div className="space-y-4 border-t border-line pt-5">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between space-y-2 sm:space-y-0">
-                  <h2 className="text-lg sm:text-xl font-semibold text-gray-900">
-                    Group Members
+                  <h2 className="text-lg font-semibold tracking-tight text-foreground">
+                    Group members (optional)
                   </h2>
                   <button
                     type="button"
@@ -510,29 +486,29 @@ export function StudentForm({
                 {formData.groupMembers.map((member, index) => (
                   <div
                     key={index}
-                    className="space-y-4 p-4 border border-gray-200 rounded-md"
+                    className="space-y-3 rounded-md bg-background p-3 sm:p-4"
                   >
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                        <label htmlFor={`member-name-${index}`} className="mb-2 block text-sm font-medium text-foreground">
                           Member {index + 1} Name
                         </label>
                         <input
-                          type="text"
+                          type="text" id={`member-name-${index}`} maxLength={160}
                           value={member.name}
                           onChange={(e) =>
                             handleGroupMemberChange(index, "name", e.target.value)
                           }
-                          className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 text-base"
+                          className="field-control"
                           placeholder="Enter member name"
                         />
                       </div>
                       <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
+                        <label htmlFor={`member-id-${index}`} className="mb-2 block text-sm font-medium text-foreground">
                           Student ID (optional)
                         </label>
                         <input
-                          type="text"
+                          type="text" id={`member-id-${index}`} maxLength={64}
                           value={member.studentID}
                           onChange={(e) =>
                             handleGroupMemberChange(
@@ -541,7 +517,7 @@ export function StudentForm({
                               e.target.value
                             )
                           }
-                          className="w-full px-3 py-2.5 sm:py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 text-base"
+                          className="field-control"
                           placeholder="Enter student ID"
                         />
                       </div>
@@ -550,7 +526,7 @@ export function StudentForm({
                       <div className="flex justify-end">
                         <button
                           type="button"
-                          onClick={() => removeGroupMember(index)}
+                          aria-label={`Remove member ${index + 1}`} onClick={() => removeGroupMember(index)}
                           className="bg-red-100 hover:bg-red-200 text-red-700 px-4 py-2 rounded-md text-sm font-medium transition-colors"
                         >
                           Remove Member
@@ -563,12 +539,8 @@ export function StudentForm({
             )}
 
             {/* Document Uploads */}
-            <div className="space-y-4">
-              <h2 className="text-lg sm:text-xl font-semibold text-gray-900">
-                {hasOptionalOnlyPhotoRequirement
-                  ? "Document Submission Instructions"
-                  : "Document Submission Instructions"}
-              </h2>
+            <div className="space-y-4 border-t border-line pt-5">
+              <h2 id="required-documents" className="text-lg font-semibold tracking-tight text-foreground">Required documents</h2>
               <p className="text-sm text-gray-600">
                 {hasOptionalOnlyPhotoRequirement
                   ? "Only the 2x2 photo requirement applies, and it is optional if a graduation picture is already available."
@@ -576,12 +548,12 @@ export function StudentForm({
               </p>
 
               {documentInstructions.length > 0 && (
-                <div className="border border-gray-200 rounded-lg p-4 bg-gray-50">
-                  <ul className="space-y-3">
-                    {documentInstructions.map((instruction, index) => (
+                <div className="rounded-md border border-line bg-background p-4">
+                  <ol className="list-decimal space-y-3 pl-5">
+                    {documentInstructions.map((instruction) => (
                       <li key={instruction.id} className="text-sm text-gray-800">
                         <p>
-                          <span className="font-medium">{index + 1}. {instruction.title}</span>
+                          <span className="font-medium [overflow-wrap:anywhere]">{instruction.title}</span>
                         </p>
                         <p className="text-xs text-gray-600 mt-1">
                           {instruction.description}
@@ -589,7 +561,7 @@ export function StudentForm({
                         {(instruction.optional ||
                           instruction.itOnly ||
                           instruction.conditional) && (
-                          <p className="text-xs text-gray-500 mt-1">
+                          <p className="mt-1 text-xs text-muted-foreground">
                             {[
                               instruction.optional ? "Optional" : null,
                               instruction.itOnly ? "Information Technology courses only" : null,
@@ -601,36 +573,28 @@ export function StudentForm({
                         )}
                       </li>
                     ))}
-                  </ul>
+                  </ol>
                 </div>
               )}
 
               <MultiFileUpload
                 files={formData.uploadedFiles}
+                disabled={isSubmitting}
                 onFilesChange={handleFilesChange}
-                error={hasOptionalOnlyPhotoRequirement ? "" : uploadError}
+                error={uploadError}
                 isRequired={!hasOptionalOnlyPhotoRequirement}
                 maxTotalSizeLabel={SUBMISSION_UPLOAD_LIMIT_LABEL ?? undefined}
               />
             </div>
 
-            {/* Submit Button */}
-            <div className="pt-4">
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className={`w-full py-3 px-4 rounded-md text-white font-medium transition-colors text-base sm:text-lg ${
-                  isSubmitting
-                    ? "bg-gray-400 cursor-not-allowed"
-                    : "bg-primary hover:bg-primary focus:outline-none focus:ring-2 focus:ring-primary-500"
-                }`}
-              >
-                {isSubmitting ? "Submitting..." : "Submit Clearance Request"}
-              </button>
+            {submissionError && <p role="alert" className="rounded-md border border-error-border bg-error-surface p-3 text-sm text-error-ink">{submissionError}</p>}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+              <p className="text-sm text-muted-foreground">Save your submission ID after sending.</p>
+              <Button type="submit" disabled={isSubmitting} className="w-full sm:w-auto">Submit clearance request</Button>
             </div>
+            </fieldset>
+            {isSubmitting && <p role="status" className="mt-4 text-sm font-medium text-primary">{submissionStage}</p>}
           </form>
-        </div>
-      </div>
     </div>
   );
 }

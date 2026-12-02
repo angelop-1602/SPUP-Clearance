@@ -3,6 +3,7 @@ import { normalizeResearchType } from "@/utils/researchType";
 
 export interface SubmissionRow {
   id: string;
+  version: number;
   level: Level;
   name: string;
   email: string;
@@ -25,11 +26,6 @@ export interface SubmissionRow {
   leader_cleared: boolean | null;
 }
 
-export type SubmissionInsert = Omit<SubmissionRow, "updated_at" | "exported_at"> & {
-  updated_at?: string | null;
-  exported_at?: string | null;
-};
-
 function toDate(value: string | null | undefined): Date | undefined {
   if (!value) return undefined;
 
@@ -37,12 +33,10 @@ function toDate(value: string | null | undefined): Date | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
-export function mapSubmissionRow(
-  row: SubmissionRow,
-  options: { zipFile?: string } = {}
-): Student {
+export function mapSubmissionRow(row: SubmissionRow): Student {
   return {
     id: row.id,
+    version: row.version,
     level: row.level,
     name: row.name,
     email: row.email,
@@ -56,7 +50,6 @@ export function mapSubmissionRow(
     groupMembers: Array.isArray(row.group_members) ? row.group_members : [],
     fileList: row.file_list ?? [],
     zipPath: row.zip_path ?? undefined,
-    zipFile: options.zipFile,
     status: row.status,
     submittedAt: toDate(row.submitted_at) ?? new Date(),
     updatedAt: toDate(row.updated_at),
@@ -79,29 +72,4 @@ export function mapCoordinatorRow(row: Pick<
     status: row.status,
     submittedAt: toDate(row.submitted_at) ?? new Date(),
   };
-}
-
-export function mapStudentPatchToRow(updates: Partial<Student>) {
-  const patch: Record<string, unknown> = {};
-
-  if (updates.level !== undefined) patch.level = updates.level;
-  if (updates.name !== undefined) patch.name = updates.name;
-  if (updates.email !== undefined) patch.email = updates.email;
-  if (updates.studentId !== undefined) patch.student_id = updates.studentId;
-  if (updates.adviser !== undefined) patch.adviser = updates.adviser;
-  if (updates.course !== undefined) patch.course = updates.course;
-  if (updates.graduationMonth !== undefined) patch.graduation_month = updates.graduationMonth;
-  if (updates.graduationYear !== undefined) patch.graduation_year = updates.graduationYear;
-  if (updates.researchTitle !== undefined) patch.research_title = updates.researchTitle;
-  if (updates.researchType !== undefined) patch.research_type = normalizeResearchType(updates.researchType);
-  if (updates.groupMembers !== undefined) patch.group_members = updates.groupMembers;
-  if (updates.fileList !== undefined) patch.file_list = updates.fileList;
-  if (updates.zipPath !== undefined) patch.zip_path = updates.zipPath;
-  if (updates.status !== undefined) patch.status = updates.status;
-  if (updates.isExported !== undefined) patch.is_exported = updates.isExported;
-  if (updates.exportedAt !== undefined) patch.exported_at = updates.exportedAt?.toISOString();
-  if (updates.exportLink !== undefined) patch.export_link = updates.exportLink;
-  if (updates.leaderCleared !== undefined) patch.leader_cleared = updates.leaderCleared;
-
-  return patch;
 }

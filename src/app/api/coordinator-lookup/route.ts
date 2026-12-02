@@ -1,58 +1,32 @@
-import { NextRequest, NextResponse } from "next/server";
-
-import { mapCoordinatorRow, SubmissionRow } from "@/lib/submissions/records";
+import { requireCoordinator } from "@/lib/api/admin";
+import { jsonError, privateJson, readJsonObject, requireSameOrigin } from "@/lib/api/http";
+import { mapCoordinatorRow, type SubmissionRow } from "@/lib/submissions/records";
+import { readText } from "@/lib/submissions/validation";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
-const SELECT_COLUMNS = "id,name,student_id,level,status,submitted_at";
+type CoordinatorRow = Pick<SubmissionRow, "id" | "name" | "student_id" | "level" | "status" | "submitted_at">;
 
-export async function GET(request: NextRequest) {
-  const searchTerm = request.nextUrl.searchParams.get("search")?.trim();
-
-  if (!searchTerm) {
-    return NextResponse.json({ submissions: [] });
+export async function GET() {
+  try {
+    return privateJson({ user: await requireCoordinator() });
+  } catch (error) {
+    return jsonError(error, "coordinator-lookup");
   }
+}
 
-  const supabase = createSupabaseAdminClient();
-  const searchPattern = `%${searchTerm}%`;
+export async function POST(request: Request) {
+  try {
+    requireSameOrigin(request);
+    await requireCoordinator();
+    const body = await readJsonObject(request);
+    const searchTerm = readText(body.search ?? "", "Search term", 160, false);
+    if (searchTerm.length < 2) return privateJson({ submissions: [] });
 
-  const [nameResult, studentIdResult] = await Promise.all([
-    supabase
-      .from("submissions")
-      .select(SELECT_COLUMNS)
-      .ilike("name", searchPattern)
-      .order("submitted_at", { ascending: false })
-      .limit(25),
-    supabase
-      .from("submissions")
-      .select(SELECT_COLUMNS)
-      .ilike("student_id", searchPattern)
-      .order("submitted_at", { ascending: false })
-      .limit(25),
-  ]);
-
-  if (nameResult.error || studentIdResult.error) {
-    return NextResponse.json(
-      { error: nameResult.error?.message ?? studentIdResult.error?.message },
-      { status: 500 }
-    );
+    const { data, error } = await createSupabaseAdminClient()
+      .rpc("search_clearance_submissions", { search_term: searchTerm });
+    if (error) throw new Error("Coordinator lookup failed");
+    return privateJson({ submissions: (data as CoordinatorRow[]).map(mapCoordinatorRow) });
+  } catch (error) {
+    return jsonError(error, "coordinator-lookup");
   }
-
-  const rowsById = new Map<string, Pick<
-    SubmissionRow,
-    "id" | "name" | "student_id" | "level" | "status" | "submitted_at"
-  >>();
-
-  [...(nameResult.data ?? []), ...(studentIdResult.data ?? [])].forEach((row) => {
-    rowsById.set(row.id, row);
-  });
-
-  const submissions = Array.from(rowsById.values())
-    .sort(
-      (a, b) =>
-        new Date(b.submitted_at).getTime() - new Date(a.submitted_at).getTime()
-    )
-    .slice(0, 25)
-    .map(mapCoordinatorRow);
-
-  return NextResponse.json({ submissions });
 }

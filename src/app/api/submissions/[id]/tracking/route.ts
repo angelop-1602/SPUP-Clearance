@@ -1,41 +1,27 @@
-import { NextResponse } from "next/server";
-
-import { mapSubmissionRow, SubmissionRow } from "@/lib/submissions/records";
+import { jsonError, privateJson } from "@/lib/api/http";
+import { limitPublicRequest } from "@/lib/api/rate-limit";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { validateDocumentId } from "@/utils/documentId";
 
-interface RouteContext {
-  params: Promise<{ id: string }>;
-}
+export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = await context.params;
+    if (!validateDocumentId(id)) return privateJson({ submission: null });
 
-export async function GET(_request: Request, { params }: RouteContext) {
-  const { id } = await params;
-  const supabase = createSupabaseAdminClient();
+    await limitPublicRequest(request, "tracking", 30, 600);
+    const { data, error } = await createSupabaseAdminClient()
+      .from("submissions")
+      .select("id,status,submitted_at")
+      .eq("id", id)
+      .maybeSingle();
 
-  const { data, error } = await supabase
-    .from("submissions")
-    .select(
-      "id,level,name,student_id,adviser,course,graduation_month,graduation_year,research_title,research_type,group_members,status,submitted_at,updated_at,leader_cleared"
-    )
-    .eq("id", id)
-    .maybeSingle();
-
-  if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) throw new Error("Could not look up submission status");
+    return privateJson({ submission: data && {
+      id: data.id,
+      status: data.status,
+      submittedAt: data.submitted_at,
+    } });
+  } catch (error) {
+    return jsonError(error, "public-tracking");
   }
-
-  if (!data) {
-    return NextResponse.json({ submission: null });
-  }
-
-  const submission = mapSubmissionRow({
-    ...(data as Partial<SubmissionRow>),
-    email: "",
-    file_list: [],
-    zip_path: null,
-    is_exported: false,
-    exported_at: null,
-    export_link: null,
-  } as SubmissionRow);
-
-  return NextResponse.json({ submission });
 }

@@ -1,72 +1,64 @@
+import Image from "next/image";
 import Link from "next/link";
-import { Navigation } from "@/components/ui/Navigation";
+import { ArrowRight, ClipboardList, GraduationCap, Search } from "lucide-react";
+
+const submissionLinks = [
+  { href: "/undergraduate", label: "Undergraduate", icon: GraduationCap },
+  { href: "/graduate", label: "Graduate School", icon: ClipboardList },
+] as const;
 
 export default function Home() {
   return (
-    <div className="min-h-screen bg-gray-50">
-      <Navigation currentPage="home" showAdminLink={false} />
+    <main id="main-content" tabIndex={-1} className="clearance-landing bg-background">
+      <div className="clearance-identity bg-brand-ink text-white">
+        <div className="w-full max-w-sm text-center md:text-left">
+          <Image
+            src="/spup-logo.webp"
+            alt="St. Paul University Philippines"
+            width={84}
+            height={84}
+            className="mx-auto h-auto w-[clamp(3rem,10vmin,5.25rem)] md:mx-0"
+            priority
+            unoptimized
+          />
 
-      <main className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="text-center mb-10">
-          <h1 className="text-3xl sm:text-4xl font-bold text-gray-900 mb-4">
-            CPRINT Student Clearance Submission
+          <h1 className="mt-3 text-[clamp(1.85rem,6.5vmin,4.5rem)] leading-[1.05] font-semibold tracking-tight xl:mt-5">
+            CPRINT <span className="block">Student Clearance</span>
           </h1>
-          <p className="text-gray-600 max-w-2xl mx-auto">
-            Select your academic level to continue with the correct clearance
-            submission form.
-          </p>
         </div>
+      </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="bg-white rounded-lg shadow-md border border-gray-100 p-6">
-            <h2 className="text-2xl font-semibold text-gray-900 mb-3">
-              Undergraduate Clearance
-            </h2>
-            <p className="text-gray-600 mb-6">
-              For undergraduate students submitting their clearance
-              requirements for releasing their credentials.
-            </p>
-            <Link
-              href="/undergraduate"
-              className="inline-block w-full text-center bg-primary hover:bg-primary/80 text-white font-medium py-3 px-4 rounded-md transition-colors"
-            >
-              Go to Undergraduate Form
-            </Link>
+      <nav aria-label="Clearance services" className="clearance-actions">
+        <div className="w-full max-w-lg">
+          <h2 className="mb-3 text-lg font-semibold tracking-tight text-foreground sm:text-xl">Start a submission</h2>
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+            {submissionLinks.map(({ href, label, icon: Icon }) => (
+              <Link
+                key={href}
+                href={href}
+                className="flex min-h-12 flex-col justify-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-2 text-sm font-semibold leading-tight text-brand-ink transition-colors hover:border-primary hover:bg-brand-wash sm:px-3 lg:min-h-28 lg:justify-between lg:p-4 lg:text-base"
+              >
+                <Icon className="size-4 shrink-0 text-primary lg:size-6" aria-hidden="true" />
+                <span className="flex items-center justify-between gap-1">
+                  {label}
+                  <ArrowRight className="hidden size-4 shrink-0 text-primary sm:block" aria-hidden="true" />
+                </span>
+              </Link>
+            ))}
           </div>
-
-          <div className="bg-white rounded-lg shadow-md border border-gray-100 p-6">
-            <h2 className="text-2xl font-semibold text-gray-900 mb-3">
-              Graduate School Clearance
-            </h2>
-            <p className="text-gray-600 mb-6">
- For graduate school students submitting their clearance requirements for the release of their credentials.
-            </p>
-            <Link
-              href="/graduate"
-              className="inline-block w-full text-center bg-primary hover:bg-primary/80 text-white font-medium py-3 px-4 rounded-md transition-colors"
-            >
-              Go to Graduate Form
-            </Link>
-          </div>
-        </div>
-
-        <div className="text-center mt-8">
           <Link
             href="/track"
-            className="text-primary hover:text-primary/80 font-medium"
+            className="mt-3 flex min-h-12 items-center gap-2.5 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-brand-ink sm:px-4 lg:min-h-14 lg:text-base"
           >
-            Already submitted? Track your submission here.
+            <Search className="size-5 shrink-0" aria-hidden="true" />
+            Track Submission
+            <ArrowRight className="ml-auto size-4 shrink-0" aria-hidden="true" />
           </Link>
-          <p className="mt-3">
-            <Link
-              href="/coordinators"
-              className="text-primary hover:text-primary/80 font-medium"
-            >
-              Coordinators: Check submission by name or student ID.
-            </Link>
-          </p>
+          <Link href="/coordinators" prefetch={false} className="portal-link mt-1 inline-flex min-h-11 items-center rounded-sm text-sm">
+            Coordinator lookup
+          </Link>
         </div>
-      </main>
-    </div>
+      </nav>
+    </main>
   );
 }
