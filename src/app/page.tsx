@@ -3,8 +3,18 @@ import Link from "next/link";
 import { ArrowRight, ClipboardList, GraduationCap, Search } from "lucide-react";
 
 const submissionLinks = [
-  { href: "/undergraduate", label: "Undergraduate", icon: GraduationCap },
-  { href: "/graduate", label: "Graduate School", icon: ClipboardList },
+  {
+    href: "/undergraduate",
+    label: "Undergraduate",
+    description: "For bachelor’s degree clearance.",
+    icon: GraduationCap,
+  },
+  {
+    href: "/graduate",
+    label: "Graduate School",
+    description: "For master’s and doctoral degree clearance.",
+    icon: ClipboardList,
+  },
 ] as const;
 
 export default function Home() {
@@ -32,16 +42,19 @@ export default function Home() {
         <div className="w-full max-w-lg">
           <h2 className="mb-3 text-lg font-semibold tracking-tight text-foreground sm:text-xl">Start a submission</h2>
           <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
-            {submissionLinks.map(({ href, label, icon: Icon }) => (
+            {submissionLinks.map(({ href, label, description, icon: Icon }) => (
               <Link
                 key={href}
                 href={href}
-                className="flex min-h-12 flex-col justify-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-2 text-sm font-semibold leading-tight text-brand-ink transition-colors hover:border-primary hover:bg-brand-wash sm:px-3 lg:min-h-28 lg:justify-between lg:p-4 lg:text-base"
+                className="flex min-h-12 flex-col gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-2 text-sm font-semibold leading-tight text-brand-ink transition-colors hover:border-primary hover:bg-brand-wash sm:px-3 lg:gap-2 lg:p-4 lg:text-base"
               >
                 <Icon className="size-4 shrink-0 text-primary lg:size-6" aria-hidden="true" />
                 <span className="flex items-center justify-between gap-1">
                   {label}
                   <ArrowRight className="hidden size-4 shrink-0 text-primary sm:block" aria-hidden="true" />
+                </span>
+                <span className="text-xs leading-relaxed font-normal text-muted-foreground lg:text-sm">
+                  {description}
                 </span>
               </Link>
             ))}
