@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { readJsonResponse, RequestError } from "@/services/http";
+import { changedSubmissionIds, mergeSubmissionChanges, MAX_CHANGED_SUBMISSIONS } from "@/lib/submissions/realtime-sync";
 import type { AdminUser, CoordinatorSubmission, Student } from "@/types";
 import type { UndergradParticipantKey } from "@/utils/undergradClearance";
 
@@ -31,61 +32,136 @@ export async function searchCoordinatorSubmissions(searchTerm: string, signal: A
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ search: searchTerm }),
     cache: "no-store",
-    signal,
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
   }));
   return submissions.map((submission) => ({ ...submission, submittedAt: new Date(submission.submittedAt) }));
 }
 
 export function subscribeToSubmissions(
-  callback: (submissions: Student[]) => void,
+  callback: (submissions: Student[] | ((previous: Student[]) => Student[])) => void,
   onError: (status?: number) => void,
 ) {
   const controller = new AbortController();
   const supabase = createSupabaseBrowserClient();
+  const pendingIds = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight = false;
-  let dirty = false;
+  let needsFull = true;
+  let hasSnapshot = false;
+  let connectedOnce = false;
+  let startedSnapshot = false;
+  let lastFull = 0;
+
+  const schedule = (delay = 350) => {
+    if (controller.signal.aborted || inFlight || timer !== undefined) return;
+    if (!needsFull && pendingIds.size === 0) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      void emit();
+    }, delay);
+  };
 
   const emit = async () => {
     if (inFlight || controller.signal.aborted) return;
+    if (!needsFull && pendingIds.size === 0) return;
     inFlight = true;
-    dirty = false;
+    const full = needsFull || !hasSnapshot;
+    const ids = full ? [] : [...pendingIds].slice(0, MAX_CHANGED_SUBMISSIONS);
+    if (full) {
+      startedSnapshot = true;
+      needsFull = false;
+      pendingIds.clear();
+    } else {
+      ids.forEach((id) => pendingIds.delete(id));
+    }
 
     try {
-      const { submissions } = await readJsonResponse<{ submissions: ApiStudent[] }>(
-        await fetch("/api/admin/submissions", { cache: "no-store", signal: controller.signal }),
-      );
-      if (!controller.signal.aborted) callback(submissions.map(normalizeStudent));
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(full ? 30_000 : 15_000)]);
+      const response = full
+        ? await fetch("/api/admin/submissions", { cache: "no-store", signal })
+        : await fetch("/api/admin/submissions/changes", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids }), cache: "no-store", signal,
+        });
+      const { submissions } = await readJsonResponse<{ submissions: ApiStudent[] }>(response);
+      const rows = submissions.map(normalizeStudent);
+      if (controller.signal.aborted) return;
+      if (full) {
+        hasSnapshot = true;
+        lastFull = Date.now();
+        callback(rows);
+      } else {
+        callback((previous) => mergeSubmissionChanges(previous, ids, rows));
+      }
     } catch (error) {
-      if (!controller.signal.aborted) onError(error instanceof RequestError ? error.status : undefined);
+      if (controller.signal.aborted) return;
+      const status = error instanceof RequestError ? error.status : undefined;
+      if (status === 401 || status === 403) {
+        needsFull = false;
+        pendingIds.clear();
+        controller.abort();
+        onError(status);
+      } else if (!full) {
+        // One full reconciliation recovers a failed or incompatible delta.
+        needsFull = true;
+      } else {
+        // Do not loop continuously on a failed full request.
+        // A later event, explicit retry, focus or periodic check can recover.
+        onError(status);
+      }
     } finally {
       inFlight = false;
-      if (dirty) refresh();
+      schedule();
     }
   };
 
   const refresh = () => {
     if (controller.signal.aborted) return;
-    dirty = true;
-    if (inFlight || timer) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      void emit();
-    }, 350);
+    needsFull = true;
+    schedule();
   };
 
   const channel = supabase.channel("admin-submissions")
-    .on("postgres_changes", { event: "*", schema: "public", table: "submissions" }, refresh)
-    .subscribe((status: string) => { if (status === "SUBSCRIBED") refresh(); });
+    .on("postgres_changes", { event: "*", schema: "public", table: "submissions" }, (payload: { new: unknown; old: unknown }) => {
+      if (controller.signal.aborted) return;
+      const ids = changedSubmissionIds(payload);
+      if (!ids) {
+        refresh();
+        return;
+      }
+      ids.forEach((id) => pendingIds.add(id));
+      // Large bursts are cheaper and safer to reconcile as one snapshot.
+      if (pendingIds.size > MAX_CHANGED_SUBMISSIONS * 3) {
+        pendingIds.clear();
+        needsFull = true;
+      }
+      schedule();
+    })
+    .subscribe((status: string) => {
+      if (status !== "SUBSCRIBED" || controller.signal.aborted) return;
+      if (connectedOnce || startedSnapshot) refresh();
+      else {
+        // When the socket connects promptly, start only one initial fetch.
+        clearTimeout(timer);
+        timer = undefined;
+        schedule(0);
+      }
+      connectedOnce = true;
+    });
 
-  void emit();
+  // Do not block the dashboard indefinitely on the realtime handshake.
+  schedule(350);
   window.addEventListener("focus", refresh);
+  const reconciliation = setInterval(() => {
+    if (document.visibilityState === "visible" && Date.now() - lastFull >= 120_000) refresh();
+  }, 120_000);
 
   return {
     refresh,
     dispose() {
       controller.abort();
       clearTimeout(timer);
+      clearInterval(reconciliation);
       window.removeEventListener("focus", refresh);
       void supabase.removeChannel(channel);
     },
