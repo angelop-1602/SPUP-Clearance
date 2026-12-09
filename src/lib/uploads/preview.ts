@@ -32,27 +32,46 @@ export function validatePreviewArchive(bytes: Uint8Array) {
   throw new Error("This ZIP cannot be opened in the portal. Download the full archive to review it.");
 }
 
-export function readZipEntry(file: JSZipObject, byteLimit: number): Promise<Uint8Array<ArrayBuffer>> {
+export function readZipEntry(file: JSZipObject, byteLimit: number, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
     const chunks: Uint8Array[] = [];
     let size = 0;
+    let settled = false;
     const stream = (file as StreamableZipObject).internalStream("uint8array");
+    const cleanup = () => signal?.removeEventListener("abort", abort);
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      stream.pause();
+      chunks.length = 0;
+      cleanup();
+      reject(error);
+    };
+    const abort = () => fail(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
     stream.on("data", (chunk) => {
+      if (settled) return;
       size += chunk.byteLength;
       if (size > byteLimit) {
-        stream.pause();
-        chunks.length = 0;
-        reject(new Error("This file exceeds the portal preview or file download limit."));
+        fail(new Error("This file exceeds the portal preview or file download limit."));
         return;
       }
       chunks.push(chunk);
-    }).on("error", reject).on("end", () => {
+    }).on("error", fail).on("end", () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       const fileBytes = new Uint8Array(size);
       let offset = 0;
       for (const chunk of chunks) {
         fileBytes.set(chunk, offset);
         offset += chunk.byteLength;
       }
+      chunks.length = 0;
       resolve(fileBytes);
     }).resume();
   });

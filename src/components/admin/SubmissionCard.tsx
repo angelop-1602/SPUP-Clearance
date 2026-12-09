@@ -1,8 +1,9 @@
 ﻿"use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type JSZip from "jszip";
 import { readZipEntry, validatePreviewArchive } from "@/lib/uploads/preview";
+import { createPreviewSession } from "@/lib/uploads/preview-session";
 import { toast } from "sonner";
 import Image from "next/image";
 import { Student } from "@/types";
@@ -85,7 +86,13 @@ function getMimeType(path: string, type: PreviewType): string {
   return "application/octet-stream";
 }
 
-export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCardProps) {
+export function SubmissionCard(props: SubmissionCardProps) {
+  // Never reuse an archive or private preview across submission/storage identities.
+  const { id, zipPath, isExported } = props.submission;
+  return <SubmissionCardContent key={JSON.stringify([id, zipPath, Boolean(isExported)])} {...props} />;
+}
+
+function SubmissionCardContent({ submission, onClose, onUpdate }: SubmissionCardProps) {
   const { confirm, dialogProps } = useConfirmation();
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
   const [isUpdatingClearance, setIsUpdatingClearance] = useState(false);
@@ -95,7 +102,9 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
   const [loadedEntries, setLoadedEntries] = useState<{ path: string }[] | null>(null);
   const zipEntries = loadedEntries ?? (submission.fileList ?? []).map((path) => ({ path }));
-  const [zipObject, setZipObject] = useState<JSZip | null>(null);
+  const [archiveSession] = useState(() => createPreviewSession<JSZip>());
+  const previewRequest = useRef<AbortController | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
   const [filesError, setFilesError] = useState<string | null>(null);
 
   const [selectedPreviewPath, setSelectedPreviewPath] = useState("");
@@ -113,17 +122,19 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
   const isNotApplicable = isNotApplicableResearchType(submission.researchType);
 
   const releasePreviewUrl = useCallback(() => {
-    setPreviewUrl((existing) => {
-      if (existing) URL.revokeObjectURL(existing);
-      return null;
-    });
+    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+    previewUrlRef.current = null;
+    setPreviewUrl(null);
   }, []);
 
   useEffect(() => {
     return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewRequest.current?.abort();
+      archiveSession.reset();
+      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
     };
-  }, [previewUrl]);
+  }, [archiveSession]);
 
   useEffect(() => {
     if (!isDownloading) return;
@@ -162,13 +173,19 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
     }
   };
 
-  const loadZipContents = useCallback(async (): Promise<JSZip | null> => {
+  const loadZipContents = useCallback((): Promise<JSZip | null> => archiveSession.load(async (scopeSignal) => {
+    const signal = AbortSignal.any([scopeSignal, AbortSignal.timeout(60_000)]);
     setIsLoadingFiles(true);
     setFilesError(null);
 
     try {
-      const response = await fetch(getSubmissionDownloadPath(submission.id), { cache: "no-store" });
+      const response = await fetch(getSubmissionDownloadPath(submission.id), { cache: "no-store", signal });
       if (!response.ok || !response.body) throw new Error("The archive could not be loaded.");
+      const length = Number(response.headers.get("content-length"));
+      if (length > MAX_ARCHIVE_PREVIEW_BYTES) {
+        await response.body.cancel().catch(() => undefined);
+        throw new Error("This archive is too large to preview. Download the ZIP to open it.");
+      }
       const reader = response.body.getReader();
       const chunks: Uint8Array<ArrayBuffer>[] = [];
       let byteLength = 0;
@@ -186,10 +203,20 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
       } finally {
         reader.releaseLock();
       }
-      const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer());
+      signal.throwIfAborted();
+      // Assemble once, avoiding an intermediate Blob and its additional copy.
+      const bytes = new Uint8Array(byteLength);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      chunks.length = 0;
       validatePreviewArchive(bytes);
       const { default: Zip } = await import("jszip");
+      signal.throwIfAborted();
       const loadedZip = await Zip.loadAsync(bytes);
+      signal.throwIfAborted();
       const entries: { path: string }[] = [];
       loadedZip.forEach((relativePath, entry) => {
         if (!entry.dir) entries.push({ path: relativePath });
@@ -198,20 +225,23 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
       entries.sort((a, b) => a.path.localeCompare(b.path));
 
       setLoadedEntries(entries);
-      setZipObject(loadedZip);
       return loadedZip;
     } catch (error: unknown) {
-      console.error("Failed to load ZIP contents", error);
-      setFilesError(
-        error instanceof Error ? error.message : "Failed to load submitted files."
-      );
-      return null;
+      if (!scopeSignal.aborted) {
+        setFilesError(error instanceof Error ? error.message : "Failed to load submitted files.");
+      }
+      // Reject so the shared cache permits a later retry.
+      throw error;
     } finally {
-      setIsLoadingFiles(false);
+      if (!scopeSignal.aborted) setIsLoadingFiles(false);
     }
-  }, [submission.id]);
+  }).catch(() => null), [archiveSession, submission.id]);
 
   const handlePreviewFile = useCallback(async (path: string) => {
+    previewRequest.current?.abort();
+    const controller = new AbortController();
+    previewRequest.current = controller;
+    const signal = AbortSignal.any([controller.signal, archiveSession.signal]);
     setSelectedPreviewPath(path);
     setPreviewError(null);
     setPreviewText("");
@@ -219,7 +249,14 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
     releasePreviewUrl();
 
     try {
-      const activeZip = zipObject ?? (await loadZipContents());
+      // An unsupported extension does not need to download the whole archive.
+      let type = getPreviewType(path);
+      if (type === "unsupported") {
+        setPreviewTypeState(type);
+        return;
+      }
+      const activeZip = await loadZipContents();
+      signal.throwIfAborted();
       if (!activeZip) {
         throw new Error("Could not load ZIP archive for preview.");
       }
@@ -227,12 +264,8 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
       const file = activeZip.file(path);
       if (!file) throw new Error("File not found in ZIP archive.");
 
-      let type = getPreviewType(path);
-      if (type === "unsupported") {
-        setPreviewTypeState(type);
-        return;
-      }
-      const bytes = await readZipEntry(file, type === "text" ? 256 * 1024 : 20 * 1024 * 1024);
+      const bytes = await readZipEntry(file, type === "text" ? 256 * 1024 : 20 * 1024 * 1024, signal);
+      signal.throwIfAborted();
       if (hasPdfSignature(bytes)) {
         type = "pdf";
       } else if (type === "pdf") {
@@ -247,14 +280,15 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
       }
 
       const blob = new Blob([bytes], { type: getMimeType(path, type) });
-      setPreviewUrl(URL.createObjectURL(blob));
+      const url = URL.createObjectURL(blob);
+      previewUrlRef.current = url;
+      setPreviewUrl(url);
     } catch (error: unknown) {
-      console.error("Failed to preview file", error);
-      setPreviewError(error instanceof Error ? error.message : "Failed to preview file.");
+      if (!signal.aborted) setPreviewError(error instanceof Error ? error.message : "Failed to preview file.");
     } finally {
-      setIsLoadingPreview(false);
+      if (!signal.aborted) setIsLoadingPreview(false);
     }
-  }, [loadZipContents, releasePreviewUrl, zipObject]);
+  }, [archiveSession, loadZipContents, releasePreviewUrl]);
 
   const openPreviewDialog = (path: string) => {
     setIsPreviewDialogOpen(true);
@@ -262,6 +296,8 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
   };
 
   const closePreviewDialog = () => {
+    previewRequest.current?.abort();
+    setIsLoadingPreview(false);
     setIsPreviewDialogOpen(false);
     setSelectedPreviewPath("");
     setPreviewTypeState("none");
@@ -271,15 +307,19 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
   };
 
   const downloadEntry = async (relativePath: string) => {
+    const signal = archiveSession.signal;
     try {
-      const activeZip = zipObject ?? (await loadZipContents());
+      const activeZip = await loadZipContents();
+      signal.throwIfAborted();
       if (!activeZip) {
         throw new Error("Could not load ZIP archive for download.");
       }
       const file = activeZip.file(relativePath);
       if (!file) return;
 
-      const blob = new Blob([await readZipEntry(file, MAX_ARCHIVE_PREVIEW_BYTES)]);
+      const bytes = await readZipEntry(file, MAX_ARCHIVE_PREVIEW_BYTES, signal);
+      signal.throwIfAborted();
+      const blob = new Blob([bytes]);
       const sanitizedName = submission.name.replace(/[^a-zA-Z0-9\s]/g, "").replace(/\s+/g, "_");
       const baseName = relativePath.split("/").pop() || "file";
       const fileName = `${sanitizedName}_${submission.id}_${baseName}`;
@@ -294,21 +334,12 @@ export function SubmissionCard({ submission, onClose, onUpdate }: SubmissionCard
       document.body.removeChild(anchor);
       URL.revokeObjectURL(url);
     } catch (error) {
-      console.error("Failed to download entry", error);
-      toast.error("Failed to download file.");
+      if (!signal.aborted) {
+        console.error("Failed to download entry", error);
+        toast.error("Failed to download file.");
+      }
     }
   };
-
-  useEffect(() => {
-    setSelectedPreviewPath("");
-    setPreviewTypeState("none");
-    setPreviewText("");
-    setPreviewError(null);
-    releasePreviewUrl();
-
-    setLoadedEntries(null);
-    setZipObject(null);
-  }, [releasePreviewUrl, submission.zipPath, submission.id]);
 
   const handleDownloadZip = async () => {
     if (submission.isExported) {
