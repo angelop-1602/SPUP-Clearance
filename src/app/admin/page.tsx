@@ -6,11 +6,18 @@ import { DialogLoading, MetricStrip, PageHeader, StatusMessage } from '@/compone
 import { AdminTable } from '@/components/admin/AdminTable';
 import { useAdminData } from '@/components/admin/AdminSessionProvider';
 import { StatusBadge } from '@/components/ui/StatusBadge';
+import { QuickSubmissionQueue } from '@/components/admin/QuickSubmissionQueue';
+import { Button } from '@/components/ui/button';
 
 const SubmissionCard = dynamic(() => import('@/components/admin/SubmissionCard').then((module) => module.SubmissionCard), { loading: DialogLoading });
 
 export default function AdminPage() {
-  const { submissions, loadState, preview, refresh } = useAdminData();
+  const { fullWorkspace } = useAdminData();
+  return fullWorkspace ? <FullManagementWorkspace /> : <QuickSubmissionQueue />;
+}
+
+function FullManagementWorkspace() {
+  const { submissions, loadState, preview, refresh, closeFullWorkspace } = useAdminData();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedSubmission = submissions.find((row) => row.id === selectedId);
   const metrics = useMemo(() => {
@@ -30,7 +37,10 @@ export default function AdminPage() {
 
   return (
     <div className="space-y-6">
-      <PageHeader title="Clearance dashboard" description="Review requests, clear submissions, and export research archives." />
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <PageHeader title="Clearance dashboard" description="Full management: review, edit, bulk clear, and export research archives." />
+        <Button type="button" variant="outline" onClick={closeFullWorkspace}>Back to quick queue</Button>
+      </div>
       <MetricStrip isLoading={loadState === 'loading'} items={metrics} />
       {loadState === 'error' && <StatusMessage tone="error">
         Could not refresh submissions. <button type="button" className="font-medium underline" onClick={refresh}>Try again</button>
