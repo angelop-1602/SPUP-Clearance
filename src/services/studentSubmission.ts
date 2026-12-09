@@ -25,7 +25,9 @@ export function createSubmissionSender() {
       pending = undefined;
       if (files.length > 0) onStage?.("Preparing your documents…");
       const { archive, fileList } = files.length
-        ? await (await import("@/lib/uploads/archive")).buildSubmissionArchive(files)
+        ? await (await import("@/lib/uploads/archive-client")).buildArchiveOffThread(
+          files, (percent) => onStage?.(`Compressing your documents… ${percent}%`),
+        )
         : { archive: null, fileList: [] };
       if (archive && exceedsSubmissionUploadLimit(archive.size)) {
         throw new Error("The ZIP exceeds 50 MB. Select fewer or smaller files and try again.");
