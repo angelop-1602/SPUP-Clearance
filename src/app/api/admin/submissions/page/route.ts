@@ -1,3 +1,4 @@
+import { serverTiming } from "@/lib/api/server-timing";
 import { requireAdmin } from "@/lib/api/admin";
 import { ApiError, jsonError, privateJson, readJsonObject } from "@/lib/api/http";
 import { mapSubmissionRow, type SubmissionRow } from "@/lib/submissions/records";
@@ -5,8 +6,10 @@ import { literalContainsPattern, parseQueueBody, queueRange, splitQueuePage } fr
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
 export async function POST(request: Request) {
+  const started = performance.now();
   try {
     await requireAdmin(request);
+    const authMs = performance.now() - started;
     const body = await readJsonObject(request);
     let filters: ReturnType<typeof parseQueueBody>;
     try {
@@ -26,11 +29,15 @@ export async function POST(request: Request) {
     if (filters.sort === "name") query = query.order("name", { ascending: true });
     const ascending = filters.sort === "oldest";
     const { from, to } = queueRange(filters.page);
+    const dbStarted = performance.now();
     const { data, error } = await query.order("submitted_at", { ascending })
       .order("id", { ascending }).range(from, to).abortSignal(request.signal);
+    const dbMs = performance.now() - dbStarted;
     if (error) throw new Error("Queue query failed");
     const result = splitQueuePage((data ?? []) as SubmissionRow[], filters.page);
-    return privateJson({ submissions: result.rows.map(mapSubmissionRow), hasMore: result.hasMore });
+    const response = privateJson({ submissions: result.rows.map(mapSubmissionRow), hasMore: result.hasMore });
+    response.headers.set("Server-Timing", serverTiming(authMs, dbMs, performance.now() - started));
+    return response;
   } catch (error) {
     return jsonError(error, "admin-queue-page");
   }
