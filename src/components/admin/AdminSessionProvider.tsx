@@ -10,11 +10,13 @@ import { AdminLoading, PageHeader } from "@/components/ui/PortalLayout";
 import { onAuthStateChange, subscribeToSubmissions } from "@/services/submissions";
 import type { AdminUser, Student } from "@/types";
 import { QueuePageCache } from "@/lib/submissions/queue-cache";
+import { QueueSessionPreview, clearQueueSessionPreview } from "@/lib/submissions/queue-session-preview";
 import type { SnapshotProgress } from "@/lib/submissions/snapshot-stream";
 
 type LoadState = "loading" | "ready" | "error";
 type AdminData = {
   queueCache: QueuePageCache<{ rows: Student[]; hasMore: boolean }>;
+  queuePreview: QueueSessionPreview;
   submissions: Student[];
   setSubmissions: Dispatch<SetStateAction<Student[]>>;
   loadState: LoadState;
@@ -42,25 +44,34 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
   isDuplicates: boolean;
 }) {
   const [queueCache] = useState(() => new QueuePageCache<{ rows: Student[]; hasMore: boolean }>());
+  const [queuePreview] = useState(() => new QueueSessionPreview(user.uid));
   useEffect(() => () => queueCache.clear(), [queueCache]);
+  const endSession = useCallback(() => {
+    queueCache.clear();
+    clearQueueSessionPreview();
+    onLogout();
+  }, [queueCache, onLogout]);
   const [fullWorkspace, setFullWorkspace] = useState(false);
   const [snapshotRequested, setSnapshotRequested] = useState(isDuplicates);
   const snapshotEnabled = snapshotRequested || isDuplicates;
   const openFullWorkspace = useCallback(() => {
     queueCache.clear();
+    queuePreview.clearPages();
     setSnapshotRequested(true);
     setFullWorkspace(true);
-  }, [queueCache]);
+  }, [queueCache, queuePreview]);
   const closeFullWorkspace = useCallback(() => {
     queueCache.clear();
+    queuePreview.clearPages();
     setFullWorkspace(false);
-  }, [queueCache]);
+  }, [queueCache, queuePreview]);
   useEffect(() => {
     if (isDuplicates) {
       queueCache.clear();
+      queuePreview.clearPages();
       setSnapshotRequested(true);
     }
-  }, [isDuplicates, queueCache]);
+  }, [isDuplicates, queueCache, queuePreview]);
 
   const [submissions, setSubmissions] = useState<Student[]>([]);
   const [loadState, setLoadState] = useState<LoadState>("loading");
@@ -77,9 +88,8 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
     }, (status) => {
       setPreview(null);
       if (status === 401 || status === 403) {
-        queueCache.clear();
         setSubmissions([]);
-        onLogout();
+        endSession();
         return;
       }
       setLoadState("error");
@@ -89,11 +99,11 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
       refreshRef.current = () => {};
       subscription.dispose();
     };
-  }, [onLogout, snapshotEnabled, queueCache]);
+  }, [endSession, snapshotEnabled]);
 
   return (
-    <AdminDataContext.Provider value={{ queueCache, submissions, setSubmissions, loadState, preview, refresh, fullWorkspace, openFullWorkspace, closeFullWorkspace, onAuthorizationLost: onLogout }}>
-      <AdminLayout user={user} onLogout={onLogout} currentPage={isDuplicates ? "admin-duplicates" : "admin"}>
+    <AdminDataContext.Provider value={{ queueCache, queuePreview, submissions, setSubmissions, loadState, preview, refresh, fullWorkspace, openFullWorkspace, closeFullWorkspace, onAuthorizationLost: endSession }}>
+      <AdminLayout user={user} onLogout={endSession} currentPage={isDuplicates ? "admin-duplicates" : "admin"}>
         {children}
       </AdminLayout>
     </AdminDataContext.Provider>
@@ -104,9 +114,11 @@ export function AdminSessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AdminUser | null>(null);
   const [isChecking, setIsChecking] = useState(true);
   const isDuplicates = usePathname() === "/admin/duplicates";
-  const clearUser = useCallback(() => setUser(null), []);
+  const clearUser = useCallback(() => { clearQueueSessionPreview(); setUser(null); }, []);
 
   useEffect(() => onAuthStateChange((verifiedUser) => {
+    if (verifiedUser) new QueueSessionPreview(verifiedUser.uid).activate();
+    else clearQueueSessionPreview();
     setUser(verifiedUser);
     setIsChecking(false);
   }, "admin", () => toast.error("Could not verify administrator access.")), []);
