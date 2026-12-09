@@ -11,16 +11,11 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { DEFAULT_QUEUE_FILTERS, MAX_QUEUE_PAGE, QUEUE_PAGE_SIZE, QUEUE_RESEARCH_TYPES, type QueueFilters } from "@/lib/submissions/queue-query";
 import { QUEUE_PREFETCH_PAGES } from "@/lib/submissions/queue-cache";
 import type { QueuePreviewPage } from "@/lib/submissions/queue-session-preview";
-import { readJsonResponse } from "@/services/http";
+import { fetchAdminQueuePage } from "@/services/submissions";
 import type { Student } from "@/types";
 
 const SubmissionCard = dynamic(() => import("@/components/admin/SubmissionCard").then((module) => module.SubmissionCard), { loading: DialogLoading });
 const dateFormat = new Intl.DateTimeFormat("en-PH", { dateStyle: "medium", timeZone: "Asia/Manila" });
-type ApiRow = Omit<Student, "submittedAt" | "updatedAt" | "exportedAt"> & {
-  submittedAt: string;
-  updatedAt?: string | null;
-  exportedAt?: string | null;
-};
 type Result = { key: string; revision: number; rows: Student[]; hasMore: boolean };
 type RestoredPage = QueuePreviewPage & { key: string };
 
@@ -67,28 +62,16 @@ export function QuickSubmissionQueue() {
     let disposed = false;
     fetching.current = true;
     const load = (targetKey: string) => queueCache.load(targetKey, async (signal) => {
-      const response = await fetch("/api/admin/submissions/page", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(Object.fromEntries(new URLSearchParams(targetKey))), cache: "no-store",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-      });
+      const { user, page: data } = await fetchAdminQueuePage(Object.fromEntries(new URLSearchParams(targetKey)), signal);
       signal.throwIfAborted();
-      if (response.status === 401 || response.status === 403) {
+      if (!user || !data) {
         queueCache.clear();
         onAuthorizationLost();
         throw new Error("Administrator access lost");
       }
-      const data = await readJsonResponse<{ submissions: ApiRow[]; hasMore: boolean }>(response);
-      const rows = data.submissions.map((row): Student => ({
-        ...row,
-        submittedAt: new Date(row.submittedAt),
-        updatedAt: row.updatedAt ? new Date(row.updatedAt) : undefined,
-        exportedAt: row.exportedAt ? new Date(row.exportedAt) : undefined,
-      }));
-      signal.throwIfAborted();
       const defaultPage = defaultPageNumber(targetKey);
-      if (defaultPage !== undefined) queuePreview.write(defaultPage, { rows, hasMore: data.hasMore });
-      return { rows, hasMore: data.hasMore };
+      if (defaultPage !== undefined) queuePreview.write(defaultPage, data);
+      return data;
     });
 
     void (async () => {
