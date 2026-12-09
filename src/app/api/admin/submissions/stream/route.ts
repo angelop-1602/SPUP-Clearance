@@ -1,10 +1,9 @@
 import { requireAdmin } from "@/lib/api/admin";
 import { jsonError } from "@/lib/api/http";
-import { mapSubmissionRow, type SubmissionRow } from "@/lib/submissions/records";
+import { mapSubmissionRow } from "@/lib/submissions/records";
 import { SNAPSHOT_INITIAL_BATCH_SIZE } from "@/lib/submissions/snapshot-stream";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-
-const PAGE_SIZE = 500; // Existing list_clearance_submissions RPC limit.
+import { fetchSnapshotPage, type SnapshotCursor } from "@/lib/submissions/snapshot-page";
 
 export async function GET(request: Request) {
   try {
@@ -13,7 +12,7 @@ export async function GET(request: Request) {
     const encoder = new TextEncoder();
     const abort = new AbortController();
     const signal = AbortSignal.any([request.signal, abort.signal]);
-    let cursor: SubmissionRow | undefined;
+    let cursor: SnapshotCursor | undefined;
     let count = 0;
     let cancelled = false;
     const encode = (value: object) => encoder.encode(JSON.stringify(value) + "\n");
@@ -21,30 +20,14 @@ export async function GET(request: Request) {
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller: ReadableStreamDefaultController<Uint8Array>) {
         try {
-          const first = cursor === undefined;
-          const result = cursor
-            ? await supabase.rpc("list_clearance_submissions", {
-              before_time: cursor.submitted_at, before_id: cursor.id,
-            }).abortSignal(signal)
-            : await supabase.from("submissions").select("*")
-              .order("submitted_at", { ascending: false })
-              .order("id", { ascending: false })
-              .limit(SNAPSHOT_INITIAL_BATCH_SIZE).abortSignal(signal);
+          const page = await fetchSnapshotPage(supabase, signal, cursor, SNAPSHOT_INITIAL_BATCH_SIZE);
           if (cancelled) return;
-          if (result.error) throw new Error("Submission snapshot query failed");
-          const page = (result.data ?? []) as SubmissionRow[];
-          const limit = first ? SNAPSHOT_INITIAL_BATCH_SIZE : PAGE_SIZE;
-          if (page.length > limit) throw new Error("Unexpected snapshot page size");
-          if (page.length) {
-            const next = page[page.length - 1];
-            if (cursor && next.id === cursor.id && next.submitted_at === cursor.submitted_at) {
-              throw new Error("Submission snapshot cursor did not advance");
-            }
-            cursor = next; // Keep the exact database timestamp, not a JS Date.
-            count += page.length;
-            controller.enqueue(encode({ type: "rows", rows: page.map(mapSubmissionRow) }));
+          if (page.rows.length) {
+            cursor = page.next;
+            count += page.rows.length;
+            controller.enqueue(encode({ type: "rows", rows: page.rows.map(mapSubmissionRow) }));
           }
-          if (page.length < limit) {
+          if (page.done) {
             controller.enqueue(encode({ type: "done", count }));
             controller.close();
           }

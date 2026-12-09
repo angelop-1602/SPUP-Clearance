@@ -10,22 +10,10 @@ import type { AdminUser, CoordinatorSubmission, Student } from "@/types";
 import { readSubmissionSnapshot, type SnapshotProgress } from "@/lib/submissions/snapshot-stream";
 import type { UndergradParticipantKey } from "@/utils/undergradClearance";
 import { resolveStaffSession, type StaffBootstrap } from "@/lib/submissions/staff-bootstrap";
+import { decodeQueueResponse, normalizeStudent, type ApiStudent, type AdminQueuePage } from "@/lib/submissions/queue-response";
+import { QUEUE_PAGE_SIZE } from "@/lib/submissions/queue-query";
 
-type ApiStudent = Omit<Student, "submittedAt" | "updatedAt" | "exportedAt"> & {
-  submittedAt: string;
-  updatedAt?: string | null;
-  exportedAt?: string | null;
-};
 type StaffArea = "admin" | "coordinator";
-
-function normalizeStudent(value: ApiStudent): Student {
-  return {
-    ...value,
-    submittedAt: new Date(value.submittedAt),
-    updatedAt: value.updatedAt ? new Date(value.updatedAt) : undefined,
-    exportedAt: value.exportedAt ? new Date(value.exportedAt) : undefined,
-  };
-}
 
 export async function searchCoordinatorSubmissions(searchTerm: string, signal: AbortSignal) {
   const { submissions } = await readJsonResponse<{
@@ -292,21 +280,19 @@ async function getStaffSession(area: StaffArea, signal?: AbortSignal): Promise<A
   return user;
 }
 
-export type AdminQueueBootstrap = { rows: Student[]; hasMore: boolean };
+export type AdminQueueBootstrap = AdminQueuePage;
 
-async function getAdminBootstrap(signal: AbortSignal): Promise<StaffBootstrap<AdminUser, AdminQueueBootstrap>> {
+export async function fetchAdminQueuePage(body: Record<string, string>, signal: AbortSignal, timeout = 15_000): Promise<StaffBootstrap<AdminUser, AdminQueueBootstrap>> {
   const response = await fetch("/api/admin/submissions/page", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: "{}", cache: "no-store",
-    signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+    body: JSON.stringify(body), cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
   });
+  signal.throwIfAborted();
   if (response.status === 401 || response.status === 403) return { user: null };
   const data = await readJsonResponse<{ user: AdminUser; submissions: ApiStudent[]; hasMore: boolean }>(response);
-  if (!data.user || typeof data.user.uid !== "string" || typeof data.user.email !== "string" ||
-      !Array.isArray(data.submissions) || data.submissions.length > 10 || typeof data.hasMore !== "boolean") {
-    throw new Error("Invalid administrator bootstrap response");
-  }
-  return { user: data.user, page: { rows: data.submissions.map(normalizeStudent), hasMore: data.hasMore } };
+  signal.throwIfAborted();
+  return decodeQueueResponse(data, QUEUE_PAGE_SIZE);
 }
 
 export async function adminLogout() {
@@ -331,7 +317,7 @@ export function onAuthStateChange(
     const controller = new AbortController();
     pending = controller;
     const bootstrap = area === "admin" && shouldBootstrapAdmin?.(session.user.id)
-      ? () => getAdminBootstrap(controller.signal) : undefined;
+      ? () => fetchAdminQueuePage({}, controller.signal, 12_000) : undefined;
     void resolveStaffSession(controller.signal, () => getStaffSession(area, controller.signal), bootstrap).then(({ user, page }) => {
       if (!controller.signal.aborted) callback(user, page);
     }).catch(() => {

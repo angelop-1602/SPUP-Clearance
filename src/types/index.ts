@@ -1,6 +1,6 @@
 export interface Student {
   id: string; // SPUP_Clearance_2025_XYZ123
-  level: "undergrad" | "grad";
+  level: Level;
   name: string;
   email: string;
   studentId: string;
@@ -9,12 +9,7 @@ export interface Student {
   graduationMonth: string;
   graduationYear: string;
   researchTitle: string;
-  researchType:
-    | "Capstone"
-    | "Thesis"
-    | "Dissertation"
-    | "Not Applicable"
-    | "Non-Thesis";
+  researchType: ResearchType;
   groupMembers?: GroupMember[];
   fileList?: string[];
   zipPath?: string; // Private storage path for the submitted ZIP
@@ -74,12 +69,6 @@ export interface CoordinatorSubmission {
 }
 
 export interface FilterOptions {
-  researchType?:
-    | "Capstone"
-    | "Thesis"
-    | "Dissertation"
-    | "Not Applicable"
-    | "Non-Thesis"
-    | "all";
+  researchType?: ResearchType | "all";
   searchTerm?: string;
 }

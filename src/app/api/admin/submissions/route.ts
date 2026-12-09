@@ -1,39 +1,26 @@
 import { requireAdmin } from "@/lib/api/admin";
 import { jsonError, privateJson } from "@/lib/api/http";
-import { mapSubmissionRow, SubmissionRow } from "@/lib/submissions/records";
+import { mapSubmissionRow, type SubmissionRow } from "@/lib/submissions/records";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { fetchSnapshotPage, type SnapshotCursor } from "@/lib/submissions/snapshot-page";
 
-const PAGE_SIZE = 500;
-
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await requireAdmin();
 
     const supabase = createSupabaseAdminClient();
     const rows: SubmissionRow[] = [];
-    let cursor: SubmissionRow | undefined;
+    let cursor: SnapshotCursor | undefined;
 
     while (true) {
-      const { data, error } = await supabase.rpc("list_clearance_submissions", cursor
-        ? { before_time: cursor.submitted_at, before_id: cursor.id }
-        : {});
-
-      if (error) {
-        throw new Error(error.message);
-      }
-
-      const page = (data ?? []) as SubmissionRow[];
-      rows.push(...page);
-
-      if (page.length < PAGE_SIZE) {
-        break;
-      }
-
-      cursor = page[page.length - 1];
+      const page = await fetchSnapshotPage(supabase, request.signal, cursor);
+      rows.push(...page.rows);
+      if (page.done) break;
+      cursor = page.next;
     }
 
     return privateJson({
-      submissions: rows.map((row) => mapSubmissionRow(row)),
+      submissions: rows.map(mapSubmissionRow),
     });
   } catch (error) {
     return jsonError(error, "admin-list");
