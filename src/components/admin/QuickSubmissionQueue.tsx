@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { DEFAULT_QUEUE_FILTERS, MAX_QUEUE_PAGE, QUEUE_PAGE_SIZE, QUEUE_RESEARCH_TYPES, type QueueFilters } from "@/lib/submissions/queue-query";
 import { QUEUE_PREFETCH_PAGES } from "@/lib/submissions/queue-cache";
+import type { QueuePreviewPage } from "@/lib/submissions/queue-session-preview";
 import { readJsonResponse } from "@/services/http";
 import type { Student } from "@/types";
 
@@ -21,13 +22,20 @@ type ApiRow = Omit<Student, "submittedAt" | "updatedAt" | "exportedAt"> & {
   exportedAt?: string | null;
 };
 type Result = { key: string; revision: number; rows: Student[]; hasMore: boolean };
+type RestoredPage = QueuePreviewPage & { key: string };
 
 function pageKey(filters: QueueFilters, page: number) {
   return new URLSearchParams({ ...filters, page: String(page) }).toString();
 }
 
+// Persist only the unfiltered newest queue; do not persist search terms.
+function defaultPageNumber(key: string): number | undefined {
+  const page = Number(new URLSearchParams(key).get("page"));
+  return key === pageKey(DEFAULT_QUEUE_FILTERS, page) ? page : undefined;
+}
+
 export function QuickSubmissionQueue() {
-  const { queueCache, openFullWorkspace, onAuthorizationLost } = useAdminData();
+  const { queueCache, queuePreview, openFullWorkspace, onAuthorizationLost } = useAdminData();
   const [draft, setDraft] = useState<QueueFilters>(DEFAULT_QUEUE_FILTERS);
   const [filters, setFilters] = useState<QueueFilters>(DEFAULT_QUEUE_FILTERS);
   const [page, setPage] = useState(1);
@@ -37,17 +45,23 @@ export function QuickSubmissionQueue() {
     const cached = queueCache.peek(key);
     return cached ? { key, revision, ...cached } : null;
   });
+  const [restored, setRestored] = useState<RestoredPage | null>(() => {
+    const cached = queuePreview.read(1);
+    return cached ? { key, ...cached } : null;
+  });
   const [failure, setFailure] = useState<{ key: string; revision: number; message: string } | null>(null);
   const fetching = useRef(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const refresh = useCallback(() => {
     queueCache.clear();
+    queuePreview.clearPages();
     setRevision((value) => value + 1);
-  }, [queueCache]);
-  const current = result?.key === key ? result : null;
+  }, [queueCache, queuePreview]);
+  const live = result?.key === key ? result : null;
+  const current = live ?? (restored?.key === key ? restored : null);
   const error = failure?.key === key && failure.revision === revision ? failure.message : null;
-  const loading = !error && current?.revision !== revision;
-  const selected = current?.rows.find((row) => row.id === selectedId);
+  const loading = !error && live?.revision !== revision;
+  const selected = live?.rows.find((row) => row.id === selectedId);
 
   useEffect(() => {
     let disposed = false;
@@ -71,6 +85,9 @@ export function QuickSubmissionQueue() {
         updatedAt: row.updatedAt ? new Date(row.updatedAt) : undefined,
         exportedAt: row.exportedAt ? new Date(row.exportedAt) : undefined,
       }));
+      signal.throwIfAborted();
+      const defaultPage = defaultPageNumber(targetKey);
+      if (defaultPage !== undefined) queuePreview.write(defaultPage, { rows, hasMore: data.hasMore });
       return { rows, hasMore: data.hasMore };
     });
 
@@ -81,8 +98,12 @@ export function QuickSubmissionQueue() {
         if (disposed) return;
         setFailure(null);
         setResult({ key, revision, ...data });
+        setRestored(null);
       } catch {
-        if (!disposed) setFailure({ key, revision, message: "Could not load this page. Check your filters or connection, then retry." });
+        if (!disposed) {
+          setRestored(null);
+          setFailure({ key, revision, message: "Could not load this page. Check your filters or connection, then retry." });
+        }
         return;
       } finally {
         if (!disposed) fetching.current = false;
@@ -101,7 +122,7 @@ export function QuickSubmissionQueue() {
       }
     })();
     return () => { disposed = true; fetching.current = false; };
-  }, [key, revision, filters, page, queueCache, onAuthorizationLost]);
+  }, [key, revision, filters, page, queueCache, queuePreview, onAuthorizationLost]);
 
   useEffect(() => {
     const supabase = createSupabaseBrowserClient();
@@ -139,6 +160,9 @@ export function QuickSubmissionQueue() {
     const cached = queueCache.peek(nextKey);
     setFailure(null);
     setResult(cached ? { key: nextKey, revision, ...cached } : null);
+    const defaultPage = defaultPageNumber(nextKey);
+    const preview = cached || defaultPage === undefined ? undefined : queuePreview.read(defaultPage);
+    setRestored(preview ? { key: nextKey, ...preview } : null);
     setFilters(nextFilters);
     setPage(nextPage);
   }
@@ -216,8 +240,8 @@ export function QuickSubmissionQueue() {
           <p role="status" className="text-sm text-muted-foreground">Page {page.toLocaleString()} · Up to {QUEUE_PAGE_SIZE} records{loading ? " · Updating…" : ""}</p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="outline" size="sm" onClick={refresh}>Refresh</Button>
-            <Button type="button" variant="outline" size="sm" disabled={page <= 1 || loading} onClick={() => changePage(page - 1)}>Previous</Button>
-            <Button type="button" variant="outline" size="sm" disabled={!current?.hasMore || page >= MAX_QUEUE_PAGE || loading || !!error} onClick={() => changePage(page + 1)}>Next</Button>
+            <Button type="button" variant="outline" size="sm" disabled={page <= 1 || (loading && !current)} onClick={() => changePage(page - 1)}>Previous</Button>
+            <Button type="button" variant="outline" size="sm" disabled={!current?.hasMore || page >= MAX_QUEUE_PAGE || (loading && !current) || !!error} onClick={() => changePage(page + 1)}>Next</Button>
           </div>
         </div>
       </section>
