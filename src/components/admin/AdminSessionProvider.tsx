@@ -9,10 +9,12 @@ import { LoginForm } from "@/components/admin/LoginForm";
 import { AdminLoading, PageHeader } from "@/components/ui/PortalLayout";
 import { onAuthStateChange, subscribeToSubmissions } from "@/services/submissions";
 import type { AdminUser, Student } from "@/types";
+import { QueuePageCache } from "@/lib/submissions/queue-cache";
 import type { SnapshotProgress } from "@/lib/submissions/snapshot-stream";
 
 type LoadState = "loading" | "ready" | "error";
 type AdminData = {
+  queueCache: QueuePageCache<{ rows: Student[]; hasMore: boolean }>;
   submissions: Student[];
   setSubmissions: Dispatch<SetStateAction<Student[]>>;
   loadState: LoadState;
@@ -39,17 +41,26 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
   onLogout: () => void;
   isDuplicates: boolean;
 }) {
+  const [queueCache] = useState(() => new QueuePageCache<{ rows: Student[]; hasMore: boolean }>());
+  useEffect(() => () => queueCache.clear(), [queueCache]);
   const [fullWorkspace, setFullWorkspace] = useState(false);
   const [snapshotRequested, setSnapshotRequested] = useState(isDuplicates);
   const snapshotEnabled = snapshotRequested || isDuplicates;
   const openFullWorkspace = useCallback(() => {
+    queueCache.clear();
     setSnapshotRequested(true);
     setFullWorkspace(true);
-  }, []);
-  const closeFullWorkspace = useCallback(() => setFullWorkspace(false), []);
+  }, [queueCache]);
+  const closeFullWorkspace = useCallback(() => {
+    queueCache.clear();
+    setFullWorkspace(false);
+  }, [queueCache]);
   useEffect(() => {
-    if (isDuplicates) setSnapshotRequested(true);
-  }, [isDuplicates]);
+    if (isDuplicates) {
+      queueCache.clear();
+      setSnapshotRequested(true);
+    }
+  }, [isDuplicates, queueCache]);
 
   const [submissions, setSubmissions] = useState<Student[]>([]);
   const [loadState, setLoadState] = useState<LoadState>("loading");
@@ -66,6 +77,7 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
     }, (status) => {
       setPreview(null);
       if (status === 401 || status === 403) {
+        queueCache.clear();
         setSubmissions([]);
         onLogout();
         return;
@@ -77,10 +89,10 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
       refreshRef.current = () => {};
       subscription.dispose();
     };
-  }, [onLogout, snapshotEnabled]);
+  }, [onLogout, snapshotEnabled, queueCache]);
 
   return (
-    <AdminDataContext.Provider value={{ submissions, setSubmissions, loadState, preview, refresh, fullWorkspace, openFullWorkspace, closeFullWorkspace, onAuthorizationLost: onLogout }}>
+    <AdminDataContext.Provider value={{ queueCache, submissions, setSubmissions, loadState, preview, refresh, fullWorkspace, openFullWorkspace, closeFullWorkspace, onAuthorizationLost: onLogout }}>
       <AdminLayout user={user} onLogout={onLogout} currentPage={isDuplicates ? "admin-duplicates" : "admin"}>
         {children}
       </AdminLayout>

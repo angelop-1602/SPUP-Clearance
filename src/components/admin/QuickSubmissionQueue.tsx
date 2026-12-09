@@ -9,6 +9,7 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { DEFAULT_QUEUE_FILTERS, MAX_QUEUE_PAGE, QUEUE_PAGE_SIZE, QUEUE_RESEARCH_TYPES, type QueueFilters } from "@/lib/submissions/queue-query";
+import { QUEUE_PREFETCH_PAGES } from "@/lib/submissions/queue-cache";
 import { readJsonResponse } from "@/services/http";
 import type { Student } from "@/types";
 
@@ -21,57 +22,86 @@ type ApiRow = Omit<Student, "submittedAt" | "updatedAt" | "exportedAt"> & {
 };
 type Result = { key: string; revision: number; rows: Student[]; hasMore: boolean };
 
+function pageKey(filters: QueueFilters, page: number) {
+  return new URLSearchParams({ ...filters, page: String(page) }).toString();
+}
+
 export function QuickSubmissionQueue() {
-  const { openFullWorkspace, onAuthorizationLost } = useAdminData();
+  const { queueCache, openFullWorkspace, onAuthorizationLost } = useAdminData();
   const [draft, setDraft] = useState<QueueFilters>(DEFAULT_QUEUE_FILTERS);
   const [filters, setFilters] = useState<QueueFilters>(DEFAULT_QUEUE_FILTERS);
   const [page, setPage] = useState(1);
   const [revision, setRevision] = useState(0);
-  const [result, setResult] = useState<Result | null>(null);
+  const key = pageKey(filters, page);
+  const [result, setResult] = useState<Result | null>(() => {
+    const cached = queueCache.peek(key);
+    return cached ? { key, revision, ...cached } : null;
+  });
   const [failure, setFailure] = useState<{ key: string; revision: number; message: string } | null>(null);
   const fetching = useRef(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const key = new URLSearchParams({ ...filters, page: String(page) }).toString();
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
+  const refresh = useCallback(() => {
+    queueCache.clear();
+    setRevision((value) => value + 1);
+  }, [queueCache]);
   const current = result?.key === key ? result : null;
   const error = failure?.key === key && failure.revision === revision ? failure.message : null;
   const loading = !error && current?.revision !== revision;
   const selected = current?.rows.find((row) => row.id === selectedId);
 
   useEffect(() => {
-    const controller = new AbortController();
+    let disposed = false;
     fetching.current = true;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+    const load = (targetKey: string) => queueCache.load(targetKey, async (signal) => {
+      const response = await fetch("/api/admin/submissions/page", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.fromEntries(new URLSearchParams(targetKey))), cache: "no-store",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      });
+      signal.throwIfAborted();
+      if (response.status === 401 || response.status === 403) {
+        queueCache.clear();
+        onAuthorizationLost();
+        throw new Error("Administrator access lost");
+      }
+      const data = await readJsonResponse<{ submissions: ApiRow[]; hasMore: boolean }>(response);
+      const rows = data.submissions.map((row): Student => ({
+        ...row,
+        submittedAt: new Date(row.submittedAt),
+        updatedAt: row.updatedAt ? new Date(row.updatedAt) : undefined,
+        exportedAt: row.exportedAt ? new Date(row.exportedAt) : undefined,
+      }));
+      return { rows, hasMore: data.hasMore };
+    });
+
     void (async () => {
+      let data: { rows: Student[]; hasMore: boolean };
       try {
-        const response = await fetch("/api/admin/submissions/page", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(Object.fromEntries(new URLSearchParams(key))), cache: "no-store", signal,
-        });
-        if (controller.signal.aborted) return;
-        if (response.status === 401 || response.status === 403) {
-          setResult(null);
-          onAuthorizationLost();
-          return;
-        }
-        const data = await readJsonResponse<{ submissions: ApiRow[]; hasMore: boolean }>(response);
-        if (controller.signal.aborted) return;
-        const rows = data.submissions.map((row): Student => ({
-          ...row,
-          submittedAt: new Date(row.submittedAt),
-          updatedAt: row.updatedAt ? new Date(row.updatedAt) : undefined,
-          exportedAt: row.exportedAt ? new Date(row.exportedAt) : undefined,
-        }));
+        data = await load(key);
+        if (disposed) return;
         setFailure(null);
-        setResult({ key, revision, rows, hasMore: data.hasMore });
+        setResult({ key, revision, ...data });
       } catch {
-        if (!controller.signal.aborted) setFailure({ key, revision, message: "Could not load this page. Check your filters or connection, then retry." });
+        if (!disposed) setFailure({ key, revision, message: "Could not load this page. Check your filters or connection, then retry." });
+        return;
       } finally {
-        if (!controller.signal.aborted) fetching.current = false;
+        if (!disposed) fetching.current = false;
+      }
+
+      // Yield to the visible page; only prefetch a small sequential window.
+      const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+      for (let offset = 1; offset <= QUEUE_PREFETCH_PAGES && data.hasMore && page + offset <= MAX_QUEUE_PAGE; offset++) {
+        if (disposed || document.visibilityState !== "visible" || connection?.saveData) break;
+        try {
+          data = await load(pageKey(filters, page + offset));
+        } catch {
+          // A speculative failure must not replace the visible page or show a toast.
+          break;
+        }
       }
     })();
-    return () => { controller.abort(); fetching.current = false; };
-  }, [key, revision, onAuthorizationLost]);
+    return () => { disposed = true; fetching.current = false; };
+  }, [key, revision, filters, page, queueCache, onAuthorizationLost]);
 
   useEffect(() => {
     const supabase = createSupabaseBrowserClient();
@@ -99,17 +129,27 @@ export function QuickSubmissionQueue() {
     };
   }, [refresh]);
 
+  function navigateTo(nextFilters: QueueFilters, nextPage: number) {
+    const nextKey = pageKey(nextFilters, nextPage);
+    setSelectedId(null);
+    if (nextKey === key) {
+      refresh();
+      return;
+    }
+    const cached = queueCache.peek(nextKey);
+    setFailure(null);
+    setResult(cached ? { key: nextKey, revision, ...cached } : null);
+    setFilters(nextFilters);
+    setPage(nextPage);
+  }
+
   function applyFilters(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSelectedId(null);
-    setPage(1);
-    setFilters({ ...draft, search: draft.search.trim() });
-    refresh();
+    navigateTo({ ...draft, search: draft.search.trim() }, 1);
   }
 
   function changePage(next: number) {
-    setSelectedId(null);
-    setPage(next);
+    navigateTo(filters, next);
   }
 
   return (
@@ -148,7 +188,7 @@ export function QuickSubmissionQueue() {
             </label>
             <div className="flex flex-wrap items-end gap-2">
               <Button type="submit">Apply filters</Button>
-              <Button type="button" variant="outline" onClick={() => { setDraft(DEFAULT_QUEUE_FILTERS); setFilters(DEFAULT_QUEUE_FILTERS); setPage(1); setSelectedId(null); refresh(); }}>Reset</Button>
+              <Button type="button" variant="outline" onClick={() => { setDraft(DEFAULT_QUEUE_FILTERS); navigateTo(DEFAULT_QUEUE_FILTERS, 1); }}>Reset</Button>
             </div>
           </form>
         </div>
@@ -165,7 +205,7 @@ export function QuickSubmissionQueue() {
                     <td className="[overflow-wrap:anywhere]"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.studentId} · {dateFormat.format(row.submittedAt)}</p><p className="text-xs text-muted-foreground sm:hidden">{row.researchType}</p></td>
                     <td className="hidden [overflow-wrap:anywhere] sm:table-cell">{row.researchType}</td>
                     <td><StatusBadge status={row.status} /></td>
-                    <td><Button type="button" variant="outline" size="sm" disabled={!!error} onClick={() => setSelectedId(row.id)}>View<span className="sr-only"> {row.name}</span></Button></td>
+                    <td><Button type="button" variant="outline" size="sm" disabled={loading || !!error} onClick={() => setSelectedId(row.id)}>View<span className="sr-only"> {row.name}</span></Button></td>
                   </tr>
                 ))}</tbody>
               </table>
