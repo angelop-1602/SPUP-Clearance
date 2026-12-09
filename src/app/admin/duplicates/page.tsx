@@ -1,19 +1,14 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import dynamic from "next/dynamic";
-import { DialogLoading, PageHeader, MetricStrip, StatusMessage } from "@/components/ui/PortalLayout";
-import { LoginForm } from "@/components/admin/LoginForm";
-import { AdminLayout } from "@/components/admin/AdminLayout";
+import { AdminLoading, DialogLoading, PageHeader, MetricStrip, StatusMessage } from "@/components/ui/PortalLayout";
+import { useAdminData } from "@/components/admin/AdminSessionProvider";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog";
-import {
-  deleteSubmission,
-  onAuthStateChange,
-  subscribeToSubmissions,
-} from "@/services/submissions";
-import { AdminUser, Student } from "@/types";
+import { deleteSubmission } from "@/services/submissions";
+import { Student } from "@/types";
 import { toast } from "sonner";
 
 const SubmissionCard = dynamic(() => import("@/components/admin/SubmissionCard").then((module) => module.SubmissionCard), { loading: DialogLoading });
@@ -44,16 +39,11 @@ function formatDate(date: Date): string {
 }
 
 export default function DuplicateSubmissionsPage() {
-  const [user, setUser] = useState<AdminUser | null>(null);
-  const [isLoadingAuth, setIsLoadingAuth] = useState(true);
-  const [submissions, setSubmissions] = useState<Student[]>([]);
-  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
-  const refresh = useRef<() => void>(() => {});
-  const uid = user?.uid;
+  const { submissions, setSubmissions, loadState, refresh } = useAdminData();
   const [searchTerm, setSearchTerm] = useState("");
-  const [selectedSubmission, setSelectedSubmission] = useState<Student | null>(
-    null
-  );
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedSubmission = submissions.find((row) => row.id === selectedId);
+  const setSelectedSubmission = (submission: Student | null) => setSelectedId(submission?.id ?? null);
   const [submissionToDelete, setSubmissionToDelete] = useState<Student | null>(
     null
   );
@@ -61,34 +51,6 @@ export default function DuplicateSubmissionsPage() {
   const [deletingSubmissionIds, setDeletingSubmissionIds] = useState<Set<string>>(
     new Set()
   );
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChange((nextUser) => {
-      setUser(nextUser);
-      setIsLoadingAuth(false);
-    }, "admin", () => toast.error("Could not verify administrator access."));
-
-    return () => unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    if (!uid) {
-      setSubmissions([]);
-      return;
-    }
-
-    setLoadState("loading");
-    const subscription = subscribeToSubmissions((nextSubmissions) => {
-      setSubmissions(nextSubmissions);
-      setSelectedSubmission((previous) => previous
-        ? nextSubmissions.find(({ id }) => id === previous.id) ?? null
-        : null);
-      setLoadState("ready");
-    }, () => setLoadState("error"));
-
-    refresh.current = subscription.refresh;
-    return subscription.dispose;
-  }, [uid]);
 
   const duplicateGroups = useMemo(() => {
     if (submissions.length === 0) return [];
@@ -258,15 +220,7 @@ export default function DuplicateSubmissionsPage() {
     [duplicateGroups]
   );
 
-  const handleLogout = () => {
-    setUser(null);
-    setSubmissions([]);
-    setSelectedSubmission(null);
-  };
-
-  const handleSubmissionUpdate = () => {
-    refresh.current();
-  };
+  const handleSubmissionUpdate = refresh;
 
   const handleDeleteClick = (submission: Student) => {
     if (deletingSubmissionIds.has(submission.id)) return;
@@ -294,11 +248,11 @@ export default function DuplicateSubmissionsPage() {
 
     try {
       await deleteSubmission(targetSubmission.id, targetSubmission.version);
-      refresh.current();
+      refresh();
       toast.success("Submission deleted.", { id: `delete-${targetSubmission.id}` });
     } catch (error) {
       console.error("Delete error:", error);
-      refresh.current();
+      refresh();
       toast.error(error instanceof Error ? error.message : "Could not delete submission.", {
         id: `delete-${targetSubmission.id}`,
       });
@@ -312,23 +266,8 @@ export default function DuplicateSubmissionsPage() {
     }
   };
 
-  if (isLoadingAuth) {
-    return (
-      <main id="main-content" tabIndex={-1} className="portal-width portal-section"><StatusMessage>Checking administrator access?</StatusMessage></main>
-    );
-  }
-
-  if (!user) {
-    return <LoginForm area="duplicates" />;
-  }
-
   return (
-    <AdminLayout
-      user={user}
-      onLogout={handleLogout}
-      currentPage="admin-duplicates"
-    >
-      <div className="space-y-6">
+    <div className="space-y-6">
         <PageHeader title="Duplicate Submissions" description="Compare requests that share a student ID or name before removing a duplicate." />
         <MetricStrip isLoading={loadState === "loading"} items={[
           { label: 'Groups shown', value: duplicateGroups.length, pending: true },
@@ -341,7 +280,7 @@ export default function DuplicateSubmissionsPage() {
             onChange={(event) => setSearchTerm(event.target.value)}
             placeholder="Name, student ID, email or title" className="field-control max-w-2xl" />
         </div>
-        {loadState === "loading" && <StatusMessage>Loading submissions?</StatusMessage>}
+        {loadState === "loading" && <AdminLoading />}
         {loadState === "error" && <StatusMessage tone="error">
           Could not refresh submissions. <button type="button" className="portal-link" onClick={handleSubmissionUpdate}>Try again</button>
         </StatusMessage>}
@@ -483,7 +422,6 @@ export default function DuplicateSubmissionsPage() {
           }}
           variant="destructive"
         />
-      </div>
-    </AdminLayout>
+    </div>
   );
 }

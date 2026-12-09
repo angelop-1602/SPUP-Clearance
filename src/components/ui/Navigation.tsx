@@ -31,7 +31,7 @@ export function Navigation({ currentPage = "home", showAdminLink = true, user, o
   const navigation = (
     <>
       {links.map(({ page, href, label }) => (
-        <Link key={page} href={href} prefetch={false} aria-current={currentPage === page ? "page" : undefined} className={linkClass}>
+        <Link key={page} href={href} prefetch={page === "coordinators" ? false : isAdmin ? Boolean(user) : undefined} aria-current={currentPage === page ? "page" : undefined} className={linkClass}>
           {label}
         </Link>
       ))}

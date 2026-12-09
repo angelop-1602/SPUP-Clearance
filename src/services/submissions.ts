@@ -3,7 +3,7 @@
 import { toast } from "sonner";
 import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
-import { readJsonResponse } from "@/services/http";
+import { readJsonResponse, RequestError } from "@/services/http";
 import type { AdminUser, CoordinatorSubmission, Student } from "@/types";
 import type { UndergradParticipantKey } from "@/utils/undergradClearance";
 
@@ -38,7 +38,7 @@ export async function searchCoordinatorSubmissions(searchTerm: string, signal: A
 
 export function subscribeToSubmissions(
   callback: (submissions: Student[]) => void,
-  onError: () => void,
+  onError: (status?: number) => void,
 ) {
   const controller = new AbortController();
   const supabase = createSupabaseBrowserClient();
@@ -56,8 +56,8 @@ export function subscribeToSubmissions(
         await fetch("/api/admin/submissions", { cache: "no-store", signal: controller.signal }),
       );
       if (!controller.signal.aborted) callback(submissions.map(normalizeStudent));
-    } catch {
-      if (!controller.signal.aborted) onError();
+    } catch (error) {
+      if (!controller.signal.aborted) onError(error instanceof RequestError ? error.status : undefined);
     } finally {
       inFlight = false;
       if (dirty) refresh();
