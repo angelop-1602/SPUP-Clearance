@@ -1,4 +1,6 @@
 import JSZip from "jszip";
+import { compressionProgress } from "./archive-progress";
+import type { ArchiveResult } from "./archive-protocol";
 import { MAX_FILE_NAME_LENGTH, MAX_SUBMISSION_FILES, exceedsSubmissionUploadLimit } from "@/lib/uploads/constants";
 
 function addDuplicateSuffix(fileName: string, sequence: number): string {
@@ -24,10 +26,9 @@ function getUniqueZipFileName(fileName: string, usedNames: Set<string>): string 
   return candidate;
 }
 
-export async function buildSubmissionArchive(files: File[]): Promise<{
-  fileList: string[];
-  archive: Blob | null;
-}> {
+export async function buildSubmissionArchive(
+  files: File[], onProgress?: (percent: number) => void,
+): Promise<ArchiveResult> {
   if (files.length === 0) {
     return { fileList: [], archive: null };
   }
@@ -53,13 +54,24 @@ export async function buildSubmissionArchive(files: File[]): Promise<{
     zip.file(entry.name, entry.data);
   }
 
+  let lastProgress = -1;
+  const report = (percent: number) => {
+    const next = compressionProgress(percent, lastProgress);
+    if (next !== null) {
+      lastProgress = next;
+      onProgress?.(next);
+    }
+  };
+  report(0);
+  const archive = await zip.generateAsync({
+    type: "blob",
+    mimeType: "application/zip",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 },
+  }, (metadata: { percent: number }) => report(metadata.percent));
+  report(100);
   return {
     fileList: entries.map((entry) => entry.name),
-    archive: await zip.generateAsync({
-      type: "blob",
-      mimeType: "application/zip",
-      compression: "DEFLATE",
-      compressionOptions: { level: 6 },
-    }),
+    archive,
   };
 }
