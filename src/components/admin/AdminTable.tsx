@@ -19,6 +19,7 @@ import {
 } from '@/services/exportService';
 import type { BulkExportProgress } from '@/services/exportService';
 import {
+  bulkClearSubmissions,
   deleteSubmission,
   markSubmissionAsExported,
   setUndergradAllClear,
@@ -474,37 +475,26 @@ export function AdminTable({
     });
 
     try {
-      const clearResults = await settleSubmissionActions(bulkClearCandidates, (submission) =>
-        submission.level === 'undergrad'
-          ? setUndergradAllClear(submission.id, true)
-          : updateSubmissionStatus(submission.id, 'Cleared')
+      const { cleared, unconfirmedCount } = await bulkClearSubmissions(
+        bulkClearCandidates,
+        (completed, total) => toast.loading(`Checked ${completed} of ${total} submissions...`, { id: toastId })
       );
-      const clearedIds = new Set(
-        bulkClearCandidates
-          .filter((_, index) => clearResults[index].status === 'fulfilled')
-          .map((submission) => submission.id)
-      );
-      const failedCount = clearResults.filter((result) => result.status === 'rejected').length;
+      const confirmed = new Map(cleared.map((submission) => [submission.id, submission]));
 
-      if (clearedIds.size > 0) {
-        setLocalSubmissions((prevSubmissions) =>
-          prevSubmissions.map((submission) =>
-            clearedIds.has(submission.id)
-              ? markSubmissionClearedLocally(submission)
-              : submission
-          )
-        );
+      if (confirmed.size > 0) {
+        setLocalSubmissions((prevSubmissions) => prevSubmissions.map((submission) => {
+          const updated = confirmed.get(submission.id);
+          return updated && updated.version >= submission.version ? updated : submission;
+        }));
       }
 
-      if (failedCount > 0) {
+      if (unconfirmedCount > 0) {
         toast.warning(
-          `Marked ${clearedIds.size} submissions as cleared. ${failedCount} failed.`,
+          `Confirmed ${confirmed.size} cleared. ${unconfirmedCount} not confirmed; refresh and review before retrying.`,
           { id: toastId }
         );
       } else {
-        toast.success(`Marked ${clearedIds.size} submissions as cleared.`, {
-          id: toastId,
-        });
+        toast.success(`Marked ${confirmed.size} submissions as cleared.`, { id: toastId });
       }
     } catch (error) {
       console.error('Bulk clear error:', error);

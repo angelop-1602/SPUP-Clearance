@@ -5,6 +5,7 @@ import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { readJsonResponse, RequestError } from "@/services/http";
 import { changedSubmissionIds, mergeSubmissionChanges, MAX_CHANGED_SUBMISSIONS } from "@/lib/submissions/realtime-sync";
+import { splitBulkClearBatches } from "@/lib/submissions/bulk-clearance";
 import type { AdminUser, CoordinatorSubmission, Student } from "@/types";
 import { readSubmissionSnapshot, type SnapshotProgress } from "@/lib/submissions/snapshot-stream";
 import type { UndergradParticipantKey } from "@/utils/undergradClearance";
@@ -233,6 +234,38 @@ export async function updateUndergradParticipantClearance(
 
 export async function setUndergradAllClear(id: string, isCleared = true) {
   return changeSubmission(id, "/participants", "PATCH", { all: true, isCleared });
+}
+
+// A failed request can have committed some writes. Never retry it blindly.
+export async function bulkClearSubmissions(
+  submissions: readonly Student[],
+  onProgress?: (completed: number, total: number) => void,
+) {
+  const cleared = new Map<string, Student>();
+  let completed = 0;
+  for (const batch of splitBulkClearBatches(submissions)) {
+    const requested = new Set(batch.map((row) => row.id));
+    try {
+      const response = await fetch("/api/admin/submissions/bulk-clear", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: batch.map(({ id, version }) => ({ id, version })) }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(60_000),
+      });
+      const result = await readJsonResponse<{ cleared: ApiStudent[] }>(response);
+      if (!Array.isArray(result.cleared)) throw new Error("Invalid bulk clearance response");
+      for (const row of result.cleared) {
+        if (requested.has(row.id) && row.status === "Cleared") cleared.set(row.id, normalizeStudent(row));
+      }
+    } catch {
+      // Stop on network/auth/server errors; reconcile via the existing refresh callback.
+      break;
+    }
+    completed += batch.length;
+    onProgress?.(completed, submissions.length);
+  }
+  return { cleared: [...cleared.values()], unconfirmedCount: submissions.length - cleared.size };
 }
 
 export async function markSubmissionAsExported(id: string, deleteFromStorage: boolean) {
