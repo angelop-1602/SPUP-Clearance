@@ -7,9 +7,10 @@ import { toast } from "sonner";
 import { AdminLayout } from "@/components/admin/AdminLayout";
 import { LoginForm } from "@/components/admin/LoginForm";
 import { AdminLoading, PageHeader } from "@/components/ui/PortalLayout";
-import { onAuthStateChange, subscribeToSubmissions } from "@/services/submissions";
+import { onAuthStateChange, subscribeToSubmissions, type AdminQueueBootstrap } from "@/services/submissions";
 import type { AdminUser, Student } from "@/types";
 import { QueuePageCache } from "@/lib/submissions/queue-cache";
+import { DEFAULT_QUEUE_FILTERS } from "@/lib/submissions/queue-query";
 import { QueueSessionPreview, clearQueueSessionPreview } from "@/lib/submissions/queue-session-preview";
 import type { SnapshotProgress } from "@/lib/submissions/snapshot-stream";
 
@@ -37,13 +38,18 @@ export function useAdminData() {
 
 // A keyed component keeps private records scoped to the verified user and
 // discards them on logout, identity change, or departure from the admin area.
-function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
+function AuthorizedAdmin({ children, user, onLogout, isDuplicates, initialPage }: {
   children: ReactNode;
   user: AdminUser;
   onLogout: () => void;
   isDuplicates: boolean;
+  initialPage?: AdminQueueBootstrap;
 }) {
-  const [queueCache] = useState(() => new QueuePageCache<{ rows: Student[]; hasMore: boolean }>());
+  const [queueCache] = useState(() => {
+    const cache = new QueuePageCache<AdminQueueBootstrap>();
+    if (initialPage) cache.prime(new URLSearchParams({ ...DEFAULT_QUEUE_FILTERS, page: "1" }).toString(), initialPage);
+    return cache;
+  });
   const [queuePreview] = useState(() => new QueueSessionPreview(user.uid));
   useEffect(() => () => queueCache.clear(), [queueCache]);
   const endSession = useCallback(() => {
@@ -113,15 +119,32 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
 export function AdminSessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AdminUser | null>(null);
   const [isChecking, setIsChecking] = useState(true);
+  const [bootstrap, setBootstrap] = useState<{ uid: string; page: AdminQueueBootstrap } | null>(null);
+  const verifiedUid = useRef<string | null>(null);
   const isDuplicates = usePathname() === "/admin/duplicates";
-  const clearUser = useCallback(() => { clearQueueSessionPreview(); setUser(null); }, []);
+  const clearUser = useCallback(() => { clearQueueSessionPreview(); verifiedUid.current = null; setBootstrap(null); setUser(null); }, []);
 
-  useEffect(() => onAuthStateChange((verifiedUser) => {
-    if (verifiedUser) new QueueSessionPreview(verifiedUser.uid).activate();
-    else clearQueueSessionPreview();
+  useEffect(() => onAuthStateChange((verifiedUser, initialPage) => {
+    if (verifiedUser) {
+      const preview = new QueueSessionPreview(verifiedUser.uid);
+      preview.activate();
+      if (initialPage) {
+        preview.write(1, initialPage);
+        setBootstrap({ uid: verifiedUser.uid, page: initialPage });
+      } else if (verifiedUid.current !== verifiedUser.uid) setBootstrap(null);
+    } else {
+      clearQueueSessionPreview();
+      setBootstrap(null);
+    }
+    verifiedUid.current = verifiedUser?.uid ?? null;
     setUser(verifiedUser);
     setIsChecking(false);
-  }, "admin", () => toast.error("Could not verify administrator access.")), []);
+  }, "admin", () => toast.error("Could not verify administrator access."), (uid) => {
+    // The browser identity only chooses the request strategy. No preview is
+    // displayed until the server independently verifies identity and role.
+    return verifiedUid.current !== uid && window.location.pathname === "/admin" &&
+      !new QueueSessionPreview(uid).read(1);
+  }), []);
 
   if (isChecking) return (
     <main id="main-content" tabIndex={-1} className="portal-width portal-section space-y-5">
@@ -130,5 +153,5 @@ export function AdminSessionProvider({ children }: { children: ReactNode }) {
     </main>
   );
   if (!user) return <LoginForm area={isDuplicates ? "duplicates" : "admin"} />;
-  return <AuthorizedAdmin key={user.uid} user={user} onLogout={clearUser} isDuplicates={isDuplicates}>{children}</AuthorizedAdmin>;
+  return <AuthorizedAdmin key={user.uid} user={user} onLogout={clearUser} isDuplicates={isDuplicates} initialPage={bootstrap?.uid === user.uid ? bootstrap.page : undefined}>{children}</AuthorizedAdmin>;
 }

@@ -9,6 +9,7 @@ import { splitBulkClearBatches } from "@/lib/submissions/bulk-clearance";
 import type { AdminUser, CoordinatorSubmission, Student } from "@/types";
 import { readSubmissionSnapshot, type SnapshotProgress } from "@/lib/submissions/snapshot-stream";
 import type { UndergradParticipantKey } from "@/utils/undergradClearance";
+import { resolveStaffSession, type StaffBootstrap } from "@/lib/submissions/staff-bootstrap";
 
 type ApiStudent = Omit<Student, "submittedAt" | "updatedAt" | "exportedAt"> & {
   submittedAt: string;
@@ -291,15 +292,33 @@ async function getStaffSession(area: StaffArea, signal?: AbortSignal): Promise<A
   return user;
 }
 
+export type AdminQueueBootstrap = { rows: Student[]; hasMore: boolean };
+
+async function getAdminBootstrap(signal: AbortSignal): Promise<StaffBootstrap<AdminUser, AdminQueueBootstrap>> {
+  const response = await fetch("/api/admin/submissions/page", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: "{}", cache: "no-store",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+  });
+  if (response.status === 401 || response.status === 403) return { user: null };
+  const data = await readJsonResponse<{ user: AdminUser; submissions: ApiStudent[]; hasMore: boolean }>(response);
+  if (!data.user || typeof data.user.uid !== "string" || typeof data.user.email !== "string" ||
+      !Array.isArray(data.submissions) || data.submissions.length > 10 || typeof data.hasMore !== "boolean") {
+    throw new Error("Invalid administrator bootstrap response");
+  }
+  return { user: data.user, page: { rows: data.submissions.map(normalizeStudent), hasMore: data.hasMore } };
+}
+
 export async function adminLogout() {
   const { error } = await createSupabaseBrowserClient().auth.signOut({ scope: "local" });
   if (error) throw new Error("Sign-out failed. Please try again.");
 }
 
 export function onAuthStateChange(
-  callback: (user: AdminUser | null) => void,
+  callback: (user: AdminUser | null, initialPage?: AdminQueueBootstrap) => void,
   area: StaffArea = "admin",
   onError?: () => void,
+  shouldBootstrapAdmin?: (uid: string) => boolean,
 ) {
   const supabase = createSupabaseBrowserClient();
   let pending: AbortController | undefined;
@@ -311,8 +330,10 @@ export function onAuthStateChange(
     }
     const controller = new AbortController();
     pending = controller;
-    void getStaffSession(area, controller.signal).then((user) => {
-      if (!controller.signal.aborted) callback(user);
+    const bootstrap = area === "admin" && shouldBootstrapAdmin?.(session.user.id)
+      ? () => getAdminBootstrap(controller.signal) : undefined;
+    void resolveStaffSession(controller.signal, () => getStaffSession(area, controller.signal), bootstrap).then(({ user, page }) => {
+      if (!controller.signal.aborted) callback(user, page);
     }).catch(() => {
       if (!controller.signal.aborted) {
         callback(null);

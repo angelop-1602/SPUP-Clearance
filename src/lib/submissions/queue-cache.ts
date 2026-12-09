@@ -44,19 +44,28 @@ export class QueuePageCache<T> {
     }).then((value) => {
       // A late response from an invalidated generation must never repopulate the cache.
       controller.signal.throwIfAborted();
-      this.entries.delete(key);
-      this.entries.set(key, { value, expires: this.now() + this.ttlMs });
-      while (this.entries.size > this.maxPages) {
-        const oldest = this.entries.keys().next().value;
-        if (oldest === undefined) break;
-        this.entries.delete(oldest);
-      }
+      this.store(key, value);
       return value;
     }).finally(() => {
       if (this.pending.get(key)?.controller === controller) this.pending.delete(key);
     });
     this.pending.set(key, { controller, promise });
     return promise;
+  }
+
+  private store(key: string, value: T) {
+    this.entries.delete(key);
+    this.entries.set(key, { value, expires: this.now() + this.ttlMs });
+    while (this.entries.size > this.maxPages) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  // Seed only from a freshly authorized combined bootstrap response.
+  prime(key: string, value: T) {
+    if (!this.pending.has(key)) this.store(key, value);
   }
 
   clear() {
