@@ -9,12 +9,14 @@ import { LoginForm } from "@/components/admin/LoginForm";
 import { AdminLoading, PageHeader } from "@/components/ui/PortalLayout";
 import { onAuthStateChange, subscribeToSubmissions } from "@/services/submissions";
 import type { AdminUser, Student } from "@/types";
+import type { SnapshotProgress } from "@/lib/submissions/snapshot-stream";
 
 type LoadState = "loading" | "ready" | "error";
 type AdminData = {
   submissions: Student[];
   setSubmissions: Dispatch<SetStateAction<Student[]>>;
   loadState: LoadState;
+  preview: SnapshotProgress<Student> | null;
   refresh: () => void;
 };
 const AdminDataContext = createContext<AdminData | null>(null);
@@ -35,21 +37,24 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
 }) {
   const [submissions, setSubmissions] = useState<Student[]>([]);
   const [loadState, setLoadState] = useState<LoadState>("loading");
+  const [preview, setPreview] = useState<SnapshotProgress<Student> | null>(null);
   const refreshRef = useRef<() => void>(() => {});
   const refresh = useCallback(() => refreshRef.current(), []);
 
   useEffect(() => {
     const subscription = subscribeToSubmissions((rows) => {
       setSubmissions(rows);
+      setPreview(null);
       setLoadState("ready");
     }, (status) => {
+      setPreview(null);
       if (status === 401 || status === 403) {
         setSubmissions([]);
         onLogout();
         return;
       }
       setLoadState("error");
-    });
+    }, setPreview);
     refreshRef.current = subscription.refresh;
     return () => {
       refreshRef.current = () => {};
@@ -58,7 +63,7 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
   }, [onLogout]);
 
   return (
-    <AdminDataContext.Provider value={{ submissions, setSubmissions, loadState, refresh }}>
+    <AdminDataContext.Provider value={{ submissions, setSubmissions, loadState, preview, refresh }}>
       <AdminLayout user={user} onLogout={onLogout} currentPage={isDuplicates ? "admin-duplicates" : "admin"}>
         {children}
       </AdminLayout>
