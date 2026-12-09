@@ -4,7 +4,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Student, FilterOptions } from '@/types';
 import { Button } from '@/components/ui/button';
 import dynamic from 'next/dynamic';
-import { DialogLoading, StatusMessage } from '@/components/ui/PortalLayout';
+import { AdminLoading, DialogLoading, StatusMessage } from '@/components/ui/PortalLayout';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { EllipsisVertical, Eye, Download, CheckCircle, Edit, ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
 import {
@@ -102,8 +102,8 @@ export function AdminTable({
   // State for search input (not debounced)
   const [searchInput, setSearchInput] = useState('');
   
-  // Debounced search term
-  const debouncedSearchTerm = useDebounce(searchInput, 500);
+  // Debounced local search term
+  const debouncedSearchTerm = useDebounce(searchInput, 250);
   
   // Tab state
   const [activeTab, setActiveTab] = useState<TabType>('all');
@@ -153,7 +153,7 @@ export function AdminTable({
     }
   };
 
-  const uniqueResearchTypes = Array.from(
+  const uniqueResearchTypes = useMemo(() => Array.from(
     new Set(
       submissions
         .map((submission) =>
@@ -163,7 +163,7 @@ export function AdminTable({
         )
         .filter(Boolean)
     )
-  ).sort();
+  ).sort(), [submissions]);
   
   // Apply all filters client-side for better UX
   const filteredSubmissions = useMemo(() => {
@@ -584,7 +584,7 @@ export function AdminTable({
   };
 
   if (isLoading) {
-    return <StatusMessage>Loading submissions?</StatusMessage>;
+    return <AdminLoading />;
   }
 
   return (
