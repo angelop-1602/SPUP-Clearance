@@ -5,11 +5,12 @@ import dynamic from 'next/dynamic';
 import { DialogLoading, MetricStrip, PageHeader, StatusMessage } from '@/components/ui/PortalLayout';
 import { AdminTable } from '@/components/admin/AdminTable';
 import { useAdminData } from '@/components/admin/AdminSessionProvider';
+import { StatusBadge } from '@/components/ui/StatusBadge';
 
 const SubmissionCard = dynamic(() => import('@/components/admin/SubmissionCard').then((module) => module.SubmissionCard), { loading: DialogLoading });
 
 export default function AdminPage() {
-  const { submissions, loadState, refresh } = useAdminData();
+  const { submissions, loadState, preview, refresh } = useAdminData();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedSubmission = submissions.find((row) => row.id === selectedId);
   const metrics = useMemo(() => {
@@ -34,12 +35,39 @@ export default function AdminPage() {
       {loadState === 'error' && <StatusMessage tone="error">
         Could not refresh submissions. <button type="button" className="font-medium underline" onClick={refresh}>Try again</button>
       </StatusMessage>}
-      <AdminTable
-        submissions={submissions}
-        onViewSubmission={(submission) => setSelectedId(submission.id)}
-        isLoading={loadState === 'loading'}
-        onSubmissionUpdate={refresh}
-      />
+      {loadState === 'loading' && preview ? (
+        <section className="portal-surface" aria-labelledby="initial-submission-preview" aria-busy="true">
+          <div className="border-b border-line p-4 sm:p-5">
+            <h2 id="initial-submission-preview" className="text-lg font-semibold tracking-tight">Submission queue</h2>
+            <p role="status" className="mt-1 text-sm text-muted-foreground">
+              {preview.loaded.toLocaleString()} records loaded. Finishing synchronization; actions and totals will be available when loading completes.
+            </p>
+            <div aria-hidden="true" className="mt-3 h-1 overflow-hidden rounded-full bg-muted">
+              <div className="h-full w-1/3 rounded-full bg-primary motion-safe:animate-pulse" />
+            </div>
+          </div>
+          <table className="data-table table-fixed sm:table-auto">
+            <caption className="sr-only">Read-only preview of the newest submissions</caption>
+            <thead><tr><th scope="col">Student</th><th scope="col">Research type</th><th scope="col">Status</th></tr></thead>
+            <tbody>
+              {preview.rows.map((row) => (
+                <tr key={row.id}>
+                  <td className="[overflow-wrap:anywhere]"><p className="font-medium">{row.name}</p><p className="text-xs text-muted-foreground">{row.studentId}</p></td>
+                  <td className="[overflow-wrap:anywhere]">{row.researchType}</td>
+                  <td><StatusBadge status={row.status} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : (
+        <AdminTable
+          submissions={submissions}
+          onViewSubmission={(submission) => setSelectedId(submission.id)}
+          isLoading={loadState === 'loading'}
+          onSubmissionUpdate={refresh}
+        />
+      )}
       {selectedSubmission && <SubmissionCard submission={selectedSubmission} onClose={() => setSelectedId(null)} onUpdate={refresh} />}
     </div>
   );

@@ -6,6 +6,7 @@ import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { readJsonResponse, RequestError } from "@/services/http";
 import { changedSubmissionIds, mergeSubmissionChanges, MAX_CHANGED_SUBMISSIONS } from "@/lib/submissions/realtime-sync";
 import type { AdminUser, CoordinatorSubmission, Student } from "@/types";
+import { readSubmissionSnapshot, type SnapshotProgress } from "@/lib/submissions/snapshot-stream";
 import type { UndergradParticipantKey } from "@/utils/undergradClearance";
 
 type ApiStudent = Omit<Student, "submittedAt" | "updatedAt" | "exportedAt"> & {
@@ -40,6 +41,7 @@ export async function searchCoordinatorSubmissions(searchTerm: string, signal: A
 export function subscribeToSubmissions(
   callback: (submissions: Student[] | ((previous: Student[]) => Student[])) => void,
   onError: (status?: number) => void,
+  onProgress?: (progress: SnapshotProgress<Student> | null) => void,
 ) {
   const controller = new AbortController();
   const supabase = createSupabaseBrowserClient();
@@ -51,6 +53,32 @@ export function subscribeToSubmissions(
   let connectedOnce = false;
   let startedSnapshot = false;
   let lastFull = 0;
+  let attemptedStream = false;
+
+  const loadFullSnapshot = async (signal: AbortSignal): Promise<Student[]> => {
+    if (!attemptedStream) {
+      attemptedStream = true;
+      try {
+        const response = await fetch("/api/admin/submissions/stream", { cache: "no-store", signal });
+        if (!response.ok) {
+          await readJsonResponse<never>(response);
+        }
+        const rows = await readSubmissionSnapshot<ApiStudent>(response, (progress) => {
+          if (!signal.aborted) onProgress?.({ rows: progress.rows.map(normalizeStudent), loaded: progress.loaded });
+        });
+        return rows.map(normalizeStudent);
+      } catch (error) {
+        if (!signal.aborted) onProgress?.(null);
+        // Never fall back around an authorization failure or an aborted request.
+        if (signal.aborted || (error instanceof RequestError && (error.status === 401 || error.status === 403))) throw error;
+        // A proxy, old deployment or interrupted stream can use the existing JSON API.
+      }
+    }
+    const { submissions } = await readJsonResponse<{ submissions: ApiStudent[] }>(
+      await fetch("/api/admin/submissions", { cache: "no-store", signal }),
+    );
+    return submissions.map(normalizeStudent);
+  };
 
   const schedule = (delay = 350) => {
     if (controller.signal.aborted || inFlight || timer !== undefined) return;
@@ -77,16 +105,15 @@ export function subscribeToSubmissions(
 
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(full ? 30_000 : 15_000)]);
-      const response = full
-        ? await fetch("/api/admin/submissions", { cache: "no-store", signal })
-        : await fetch("/api/admin/submissions/changes", {
+      const rows = full
+        ? await loadFullSnapshot(signal)
+        : (await readJsonResponse<{ submissions: ApiStudent[] }>(await fetch("/api/admin/submissions/changes", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ids }), cache: "no-store", signal,
-        });
-      const { submissions } = await readJsonResponse<{ submissions: ApiStudent[] }>(response);
-      const rows = submissions.map(normalizeStudent);
+        }))).submissions.map(normalizeStudent);
       if (controller.signal.aborted) return;
       if (full) {
+        onProgress?.(null);
         hasSnapshot = true;
         lastFull = Date.now();
         callback(rows);
@@ -95,6 +122,7 @@ export function subscribeToSubmissions(
       }
     } catch (error) {
       if (controller.signal.aborted) return;
+      if (full) onProgress?.(null);
       const status = error instanceof RequestError ? error.status : undefined;
       if (status === 401 || status === 403) {
         needsFull = false;
