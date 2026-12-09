@@ -18,6 +18,10 @@ type AdminData = {
   loadState: LoadState;
   preview: SnapshotProgress<Student> | null;
   refresh: () => void;
+  fullWorkspace: boolean;
+  openFullWorkspace: () => void;
+  closeFullWorkspace: () => void;
+  onAuthorizationLost: () => void;
 };
 const AdminDataContext = createContext<AdminData | null>(null);
 
@@ -35,6 +39,18 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
   onLogout: () => void;
   isDuplicates: boolean;
 }) {
+  const [fullWorkspace, setFullWorkspace] = useState(false);
+  const [snapshotRequested, setSnapshotRequested] = useState(isDuplicates);
+  const snapshotEnabled = snapshotRequested || isDuplicates;
+  const openFullWorkspace = useCallback(() => {
+    setSnapshotRequested(true);
+    setFullWorkspace(true);
+  }, []);
+  const closeFullWorkspace = useCallback(() => setFullWorkspace(false), []);
+  useEffect(() => {
+    if (isDuplicates) setSnapshotRequested(true);
+  }, [isDuplicates]);
+
   const [submissions, setSubmissions] = useState<Student[]>([]);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [preview, setPreview] = useState<SnapshotProgress<Student> | null>(null);
@@ -42,6 +58,7 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
   const refresh = useCallback(() => refreshRef.current(), []);
 
   useEffect(() => {
+    if (!snapshotEnabled) return;
     const subscription = subscribeToSubmissions((rows) => {
       setSubmissions(rows);
       setPreview(null);
@@ -60,10 +77,10 @@ function AuthorizedAdmin({ children, user, onLogout, isDuplicates }: {
       refreshRef.current = () => {};
       subscription.dispose();
     };
-  }, [onLogout]);
+  }, [onLogout, snapshotEnabled]);
 
   return (
-    <AdminDataContext.Provider value={{ submissions, setSubmissions, loadState, preview, refresh }}>
+    <AdminDataContext.Provider value={{ submissions, setSubmissions, loadState, preview, refresh, fullWorkspace, openFullWorkspace, closeFullWorkspace, onAuthorizationLost: onLogout }}>
       <AdminLayout user={user} onLogout={onLogout} currentPage={isDuplicates ? "admin-duplicates" : "admin"}>
         {children}
       </AdminLayout>
